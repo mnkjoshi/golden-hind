@@ -887,3 +887,6 @@
     .admin-modal-box { max-width: none; max-height: none; height: 100%; border-radius: 0; border: none; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
     .admin-moderation .admin-moderation-btn { flex: 1 1 auto; }
 }
+
+.admin-alert-lookmovie { border-left-color: #3FA3FF; }
+.alert-pill.alert-lookmovie { color: #79c0ff; border-color: rgba(121, 192, 255, 0.4); }

@@ -34,6 +34,7 @@ import { cleanLyricsQuery, pickLyrics } from './lib/lyrics.js';
 import { mapMusicSongs, mapVideos } from './lib/ytSearch.js';
 import { ytDlpAssetName, classifyYtError, YT_ERROR_ADVICE } from './lib/ytHealth.js';
 import { filterAnalytics } from './lib/adminAnalytics.js';
+import { lookmovieSlugGuesses, parseLookmovieSearch, pickLookmovieResult, extractLookmovieId, parseLookmovieLink } from './lib/lookmovie.js';
 import { cleanEpisode, cleanSeason } from './lib/text.js';
 import { videoCacheKey, videoFileName, isExpiredVideo } from './lib/video.js';
 import { parseAvatarDataUrl, avatarFileName, sniffImageType } from './lib/avatar.js';
@@ -2677,69 +2678,45 @@ async function getOrFetchLookmovieId(contentId, imdbId, mediaType, title, year, 
     return lmId;
 }
 
-async function getLookmovieInternalId(imdbId, mediaType, title, year, dbg) {
-    const numericId = imdbId.replace('tt', '');
-    const slug = slugify(title);
-    const contentPath = mediaType === 'tv' ? 'shows' : 'movies';
-    const url = `https://www.lookmovie2.to/${contentPath}/view/${numericId}-${slug}-${year}`;
-
+// Find the title's LookMovie page and read its internal id: the page slug is
+// sometimes "<imdb number>-<title>-<year>" and sometimes "<title>-<year>", so
+// try both, then LookMovie's own search.
+async function fetchLookmovieId(contentPath, slug, dbg) {
+    const url = `https://www.lookmovie2.to/${contentPath}/view/${slug}`;
     dbg.push(`Fetching page: ${url}`);
-
-    const res = await axios.get(url, { headers: lookmovieHeaders, timeout: 20000 });
-    const html = res.data;
-
-    dbg.push(`HTTP ${res.status} — response length: ${html.length} chars`);
-    dbg.push(`First 400 chars: ${html.slice(0, 400)}`);
-
-    // Extract all inline script tag contents to search within them
-    const scriptBlocks = [];
-    const scriptRe = /<script(?:\s[^>]*)?>([^<]{20,})<\/script>/gi;
-    let sm;
-    while ((sm = scriptRe.exec(html)) !== null) scriptBlocks.push(sm[1]);
-    dbg.push(`Found ${scriptBlocks.length} non-empty inline script blocks`);
-
-    // Patterns ordered by specificity — IDs can be as small as 2 digits
-    const patterns = [
-        { label: 'episode/list?id=',        re: /episode\/list\?id=(\d+)/ },
-        { label: 'manifest?id=',             re: /manifest\?id=(\d+)/ },
-        { label: 'id_show key',              re: /['"](id_show)['"]\s*[=:]\s*['"]*(\d+)/ },
-        { label: 'id_movie key',             re: /['"](id_movie)['"]\s*[=:]\s*['"]*(\d+)/ },
-        { label: '"show":{"id":N',           re: /"show"\s*:\s*\{[^}]*?"id"\s*:\s*(\d+)/ },
-        { label: '"movie":{"id":N',          re: /"movie"\s*:\s*\{[^}]*?"id"\s*:\s*(\d+)/ },
-        { label: 'id_show:N (bare)',         re: /id_show\s*[=:]\s*(\d+)/ },
-        { label: 'id_movie:N (bare)',        re: /id_movie\s*[=:]\s*(\d+)/ },
-        { label: "show_id/movie_id",         re: /(?:show|movie)_id\s*[=:]\s*['"]*(\d+)/ },
-        { label: '"id":N any (≥2 digits)',   re: /"id"\s*:\s*(\d{2,})/ },
-    ];
-
-    // Search each script block with each pattern
-    for (const block of scriptBlocks) {
-        for (const { label, re } of patterns) {
-            const m = block.match(re);
-            if (m) {
-                const captured = m[2] || m[1]; // some patterns have 2 groups
-                dbg.push(`Found ID "${captured}" in script block via "${label}"`);
-                return { id: captured, url };
-            }
-        }
+    try {
+        const res = await axios.get(url, { headers: lookmovieHeaders, timeout: 20000 });
+        const id = extractLookmovieId(res.data);
+        dbg.push(id ? `Found LookMovie id ${id}` : `HTTP ${res.status} but no id on the page`);
+        return id ? { id, url } : null;
+    } catch (e) {
+        dbg.push(`HTTP ${e?.response?.status || e.message}`);
+        return null;
     }
+}
 
-    // Also try the full HTML as a last resort
-    for (const { label, re } of patterns) {
-        const m = html.match(re);
-        if (m) {
-            const captured = m[2] || m[1];
-            dbg.push(`Found ID "${captured}" in full HTML via "${label}"`);
-            return { id: captured, url };
-        }
+async function getLookmovieInternalId(imdbId, mediaType, title, year, dbg) {
+    const contentPath = mediaType === 'tv' ? 'shows' : 'movies';
+    const titleSlug = slugify(title);
+    for (const guess of lookmovieSlugGuesses(String(imdbId || '').replace('tt', ''), titleSlug, year)) {
+        const hit = await fetchLookmovieId(contentPath, guess, dbg);
+        if (hit) return hit;
     }
-
-    // Dump script block samples so we can see what's actually there
-    scriptBlocks.forEach((b, i) => {
-        dbg.push(`Script block ${i} (first 300 chars): ${b.trim().slice(0, 300)}`);
-    });
-
-    throw new Error(`Could not find LookMovie ID at ${url}`);
+    const searchUrl = `https://www.lookmovie2.to/${contentPath}/search/?q=${encodeURIComponent(title)}`;
+    dbg.push(`Guesses missed; searching: ${searchUrl}`);
+    try {
+        const res = await axios.get(searchUrl, { headers: lookmovieHeaders, timeout: 20000 });
+        const results = parseLookmovieSearch(res.data, contentPath);
+        const picked = pickLookmovieResult(results, titleSlug, year);
+        dbg.push(`Search results: ${results.slice(0, 8).join(', ') || '(none)'} → picked ${picked || 'nothing'}`);
+        if (picked) {
+            const hit = await fetchLookmovieId(contentPath, picked, dbg);
+            if (hit) return hit;
+        }
+    } catch (e) {
+        dbg.push(`Search failed: ${e?.response?.status || e.message}`);
+    }
+    throw new Error(`Could not find "${title}" (${year}) on LookMovie`);
 }
 
 async function getLookmovieEpisodeId(showInternalId, season, episode, dbg) {
@@ -2933,6 +2910,35 @@ app.get('/proxy/hls-with-subs', async (req, res) => {
         res.send(rewritten.join('\n'));
     } catch (e) {
         if (!res.headersSent) res.status(502).send(e.message);
+    }
+});
+
+// Someone found the title on LookMovie themselves: check the page is a real
+// LookMovie page of the right kind, read its id, and use it for this title
+// from now on (for everyone; the admin gets a notice).
+app.post('/lookmovie/link', async (request, response) => {
+    const { user, token, contentId, url } = request.body;
+    if (!await Authenticate(user, token)) return response.status(202).send("UNV");
+    if (!/^[mt]\d{1,12}$/.test(String(contentId || ''))) return response.status(400).json({ error: 'Unknown title' });
+    const mediaType = contentId[0] === 't' ? 'tv' : 'movie';
+    const link = parseLookmovieLink(url, mediaType);
+    if (!link) {
+        return response.status(400).json({ error: `Paste a link to a LookMovie ${mediaType === 'tv' ? 'show' : 'movie'} page (lookmovie2.to/${mediaType === 'tv' ? 'shows' : 'movies'}/view/…).` });
+    }
+    const dbg = [];
+    const hit = await fetchLookmovieId(link.contentPath, link.slug, dbg);
+    if (!hit) return response.status(422).json({ error: "That page didn't load or isn't a LookMovie title page." });
+    try {
+        const db = admin.database();
+        await db.ref(`lookmovie/${contentId}`).set(hit.id);
+        await db.ref(`lookmovieLinks/${contentId}`).set({ url: link.url, id: hit.id, by: user, at: Date.now() });
+        lmIdCache.set(contentId, hit.id);
+        const info = await GetInfo(contentId).catch(() => null);
+        adminAlert('lookmovie', user, `${user} linked "${info?.title || info?.name || contentId}" to ${link.url}`).catch(() => {});
+        response.json({ ok: true, id: hit.id });
+    } catch (error) {
+        logError(user, '/lookmovie/link', error).catch(() => {});
+        response.status(500).json({ error: 'Could not save the link' });
     }
 });
 
