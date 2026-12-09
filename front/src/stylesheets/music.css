@@ -1051,3 +1051,11 @@
 
 /* "Remove from device": every song is already saved here */
 .mx-action.on { color: #3FA3FF; }
+
+/* Offline: songs not saved on this device are greyed out and can't play. */
+.mx-offline {
+    margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; font-size: 13.5px;
+    background: rgba(240, 180, 41, 0.12); border: 1px solid rgba(240, 180, 41, 0.45); color: #f0b429;
+}
+.mx-row.unavailable .mx-row-main { opacity: 0.38; cursor: default; }
+.mx-row.unavailable .mx-row-main:disabled { color: inherit; }

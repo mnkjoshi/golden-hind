@@ -11,9 +11,11 @@ import Topbar from "../components/topbar.jsx";
 import CoverArt from "../components/coverArt.jsx";
 import ConfirmButton from '../components/confirmButton.jsx';
 import { track } from '../utils/analytics.js';
+import useOnline from '../utils/useOnline.js';
+import { onlyAvailable } from '../utils/player.js';
 import { SongMenuButton } from '../components/songMenu.jsx';
 import '../stylesheets/music.css';
-import { useMusicPlayer, playQueue, currentSong, togglePlay, cachedLibrary, reopenPlayer, addSongsToQueue } from '../player/musicPlayer.js';
+import { useMusicPlayer, playQueue, currentSong, togglePlay, reopenPlayer, addSongsToQueue, refreshLibrary, addToLibrary, removeFromLibrary, markCached } from '../player/musicPlayer.js';
 import { usePlaylists, refreshPlaylists, createPlaylist, updatePlaylist, deletePlaylist, openPlaylistPicker } from '../player/playlists.js';
 import { listOffline, saveOffline, removeOffline } from '../player/offlineSongs.js';
 
@@ -74,23 +76,18 @@ const Icon = {
 function useMusicLibrary() {
     const navigate = useNavigate();
     const { user, token } = auth();
-    // Start from the last known list so pages never flash empty.
-    const [library, setLibrary] = useState(() => { const c = cachedLibrary(); return c.length ? c : null; });
+    const player = useMusicPlayer();
+    const playing = currentSong(player);
+    // Shared with the player (its heart), starting from the last known list.
+    const library = player.library;
+    const online = useOnline();
     const [offlineIds, setOfflineIds] = useState(() => new Set());
     const [offlineBusy, setOfflineBusy] = useState(null); // videoId | 'all'
     const [zipBusy, setZipBusy] = useState(false);
     const [rowBusy, setRowBusy] = useState(null);
     const [status, setStatus] = useState('');
-    const player = useMusicPlayer();
-    const playing = currentSong(player);
 
-    const loadLibrary = () => axios.post(`${API}/music/library`, { user, token })
-        .then(r => {
-            const list = r.data?.songs || [];
-            setLibrary(list);
-            try { localStorage.setItem('musicLibraryCache', JSON.stringify(list)); } catch { /* quota */ }
-        })
-        .catch(() => setLibrary(prev => prev || cachedLibrary())); // offline: last known list
+    const loadLibrary = refreshLibrary;
 
     useEffect(() => {
         if (!user) return;
@@ -102,9 +99,16 @@ function useMusicLibrary() {
 
     const flash = (msg, ms = 8000) => { setStatus(msg); if (ms) setTimeout(() => setStatus(s => (s === msg ? '' : s)), ms); };
 
+    // Offline, a list plays only the songs saved on this device.
+    const canPlay = (song) => online || offlineIds.has(song.videoId);
+    const playable = (list, index) => (online ? { list, index } : onlyAvailable(list, index, offlineIds));
+
     // Play `list` from `index`; tapping the loaded song just toggles it.
-    const playFrom = (list, index) => {
-        if (!list?.length) return;
+    const playFrom = (all, at) => {
+        if (!all?.length) return;
+        const p = playable(all, at);
+        if (!p) return flash("None of these songs are on this device, so they can't play offline.", 5000);
+        const { list, index } = p;
         if (playing?.videoId === list[index].videoId && player.queue.length === list.length) return togglePlay();
         playQueue(list, index);
     };
@@ -116,8 +120,9 @@ function useMusicLibrary() {
         if (!wasEmpty) flash(songs.length === 1 ? `Added "${songs[0].title}" to the queue` : `Added ${songs.length} songs to the queue`, 2500);
     };
     const queueSong = (song) => queueSongs([song]);
-    const shufflePlay = (list) => {
-        if (!list?.length) return;
+    const shufflePlay = (all) => {
+        const list = all?.length ? playable(all, 0)?.list : null;
+        if (!list) return all?.length && flash("None of these songs are on this device, so they can't play offline.", 5000);
         playQueue(list, Math.floor(Math.random() * list.length), { shuffle: true });
     };
 
@@ -183,7 +188,7 @@ function useMusicLibrary() {
             setStatus(`Preparing ${i + 1} of ${pending.length}: ${pending[i].title}`);
             try {
                 await axios.post(`${API}/music/cache`, { user, token, videoId: pending[i].videoId }, { timeout: 180000 });
-                setLibrary(prev => prev.map(s => (s.videoId === pending[i].videoId ? { ...s, cached: true } : s)));
+                markCached(pending[i].videoId);
             } catch {
                 failed++;
             }
@@ -209,24 +214,12 @@ function useMusicLibrary() {
         }
     };
 
-    const removeSong = (song) => {
-        setLibrary(prev => prev.filter(s => s.videoId !== song.videoId));
-        // The server also takes it out of every playlist; refresh those.
-        axios.post(`${API}/music/library/remove`, { user, token, videoId: song.videoId })
-            .then(() => refreshPlaylists())
-            .catch(() => loadLibrary());
-    };
-
+    const removeSong = (song) => removeFromLibrary(song.videoId);
     const isSaved = (videoId) => !!library?.some(s => s.videoId === videoId);
-    const toggleSaved = (r) => {
-        if (isSaved(r.videoId)) return removeSong(r);
-        setLibrary(prev => [{ videoId: r.videoId, title: r.title, artist: r.channel || r.artist || '', thumbnail: r.thumbnail, cached: false, addedAt: Date.now() }, ...(prev || [])]);
-        axios.post(`${API}/music/library/add`, { user, token, song: { videoId: r.videoId, title: r.title, artist: r.channel || r.artist } })
-            .catch(() => loadLibrary());
-    };
+    const toggleSaved = (r) => (isSaved(r.videoId) ? removeSong(r) : addToLibrary(r));
 
     return {
-        user, library, loadLibrary, offlineIds, offlineBusy, zipBusy, rowBusy, status, player, playing,
+        user, library, loadLibrary, offlineIds, offlineBusy, zipBusy, rowBusy, status, player, playing, online, canPlay,
         playFrom, shufflePlay, queueSong, queueSongs, toggleOffline, saveAllOffline, removeAllOffline, downloadZip, downloadSong, removeSong, isSaved, toggleSaved,
     };
 }
@@ -263,14 +256,18 @@ function MusicNav() {
     );
 }
 
-function Shell({ children }) {
+// `status` shows a passing message (the Library page shows its own).
+function Shell({ children, status }) {
     const { pathname } = useLocation();
+    const online = useOnline();
     useEffect(() => { track('music_view', { page: pathname }); }, [pathname]);
     return (
         <div className="music-page">
             <Topbar />
             <div className="music-content">
                 <MusicNav />
+                {!online && <div className="mx-offline">{"You're offline. Songs saved on this device still play; the rest are greyed out."}</div>}
+                {status && <div className="music-library-status"><span>{status}</span></div>}
                 {children}
             </div>
         </div>
@@ -321,12 +318,15 @@ function useLongPress(onLongPress) {
 // One row in a song list: cover, title/artist, now-playing indicator. With
 // onLongPress, holding the row starts selecting; while `selecting`, a tap
 // calls onPlay (the list toggles the song) and a checkmark replaces the actions.
-function SongRow({ song, isPlaying, playingNow, onPlay, onLongPress, selecting = false, selected = false, children }) {
+// `unavailable`: offline and not saved on this device, so it can't play
+// (it can still be selected).
+function SongRow({ song, isPlaying, playingNow, onPlay, onLongPress, selecting = false, selected = false, unavailable = false, children }) {
     const press = useLongPress(onLongPress);
     return (
-        <div className={`mx-row${isPlaying ? ' playing' : ''}${selecting ? ' selecting' : ''}${selected ? ' selected' : ''}`}>
+        <div className={`mx-row${isPlaying ? ' playing' : ''}${selecting ? ' selecting' : ''}${selected ? ' selected' : ''}${unavailable ? ' unavailable' : ''}`}>
             <button
                 className="mx-row-main"
+                disabled={unavailable && !selecting}
                 onClick={(e) => { if (!press.consumeClick()) onPlay(e); }}
                 aria-label={selecting ? `${selected ? 'Deselect' : 'Select'} ${song.title}` : `Play ${song.title}`}
                 aria-pressed={selecting ? selected : undefined}
@@ -413,7 +413,7 @@ export default function MusicHome() {
     const now = m.playing;
 
     return (
-        <Shell>
+        <Shell status={m.status}>
             <h1 className="mx-greeting">{greeting}</h1>
 
             {m.library === null ? (
@@ -782,6 +782,7 @@ export function MusicLibrary() {
                             onLongPress={() => (selected ? toggleSelected(s.videoId) : setSelected(new Set([s.videoId])))}
                             selecting={!!selected}
                             selected={!!selected?.has(s.videoId)}
+                            unavailable={!m.canPlay(s)}
                         >
                             <button
                                 className={`mx-icon-btn${m.offlineIds.has(s.videoId) ? ' on' : ''}`}
@@ -934,15 +935,20 @@ function AutoPlaylist({ id }) {
     useEffect(() => {
         const { user, token } = auth();
         if (!user || !token) return;
+        // Kept on the device so these lists still open offline.
+        const cached = () => { try { return JSON.parse(localStorage.getItem('musicHistoryCache') || 'null'); } catch { return null; } };
         axios.post(`${API}/music/history`, { user, token })
-            .then(r => setSongs(r.data?.[def.key] || []))
-            .catch(() => setSongs([]));
+            .then(r => {
+                setSongs(r.data?.[def.key] || []);
+                try { localStorage.setItem('musicHistoryCache', JSON.stringify(r.data || {})); } catch { /* quota */ }
+            })
+            .catch(() => setSongs(cached()?.[def.key] || []));
     }, [def.key]);
     if (!m.user) { navigate('/auth'); return null; }
     const list = songs || [];
 
     return (
-        <Shell>
+        <Shell status={m.status}>
             <BackToPlaylists />
             <div className="mx-pl-hero">
                 <AutoCover icon={def.icon} className="mx-pl-hero-cover" />
@@ -964,7 +970,7 @@ function AutoPlaylist({ id }) {
             ) : (
                 <div className="mx-list">
                     {list.map((s, i) => (
-                        <SongRow key={s.videoId} song={s} isPlaying={m.playing?.videoId === s.videoId} playingNow={!m.player.paused} onPlay={() => m.playFrom(list, i)}>
+                        <SongRow key={s.videoId} song={s} isPlaying={m.playing?.videoId === s.videoId} playingNow={!m.player.paused} onPlay={() => m.playFrom(list, i)} unavailable={!m.canPlay(s)}>
                             <SongMenuButton song={s} />
                         </SongRow>
                     ))}
@@ -1013,7 +1019,7 @@ function UserPlaylist() {
     };
 
     return (
-        <Shell>
+        <Shell status={m.status}>
             <BackToPlaylists />
             <div className="mx-pl-hero">
                 <PlaylistCover songs={playlist.songs} className="mx-pl-hero-cover" />
@@ -1043,7 +1049,7 @@ function UserPlaylist() {
             ) : (
                 <div className="mx-list">
                     {songs.map((s, i) => (
-                        <SongRow key={s.videoId} song={s} isPlaying={m.playing?.videoId === s.videoId} playingNow={!m.player.paused} onPlay={() => m.playFrom(songs, i)}>
+                        <SongRow key={s.videoId} song={s} isPlaying={m.playing?.videoId === s.videoId} playingNow={!m.player.paused} onPlay={() => m.playFrom(songs, i)} unavailable={!m.canPlay(s)}>
                             <SongMenuButton song={s} />
                             <ConfirmButton className="mx-icon-btn" onConfirm={() => removeFromPlaylist(s.videoId)} message="Remove from this playlist?" aria-label={`Remove ${s.title} from this playlist`} title="Remove from playlist">{Icon.close}</ConfirmButton>
                         </SongRow>

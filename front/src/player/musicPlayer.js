@@ -13,6 +13,7 @@ import { defaultDeviceName } from '../utils/remote.js';
 import { nextIndex, prevAction, estimateRemotePosition, shuffleOrder, isStaleOwnEcho, musicAllowedAt, moveQueueItem, removeQueueItem, addToQueue } from '../utils/player.js';
 import { getOfflineUrl } from './offlineSongs.js';
 import { track } from '../utils/analytics.js';
+import { refreshPlaylists } from './playlists.js';
 
 const API = 'https://ghb.mnkjoshi.ca';
 const REPORT_EVERY_MS = 10000;
@@ -53,6 +54,9 @@ let state = {
     repeat: 'off',
     activeDevice: null,   // { id, name }
     songs: {},            // videoId -> { title, artist, thumbnail }
+    // The user's saved songs: the last known list until the server answers
+    // (null = nothing known yet, so pages show "Loading").
+    library: (() => { const c = typeof localStorage === 'undefined' ? [] : cachedLibrary(); return c.length ? c : null; })(),
     connected: false,
     blocked: false,       // browser refused to start audio without a tap
     loading: false,
@@ -165,19 +169,50 @@ export async function refreshLibrary() {
     try {
         const r = await axios.post(`${API}/music/library`, { user, token });
         const list = r.data?.songs || [];
-        try { localStorage.setItem('musicLibraryCache', JSON.stringify(list)); } catch { /* quota */ }
-        mergeSongs(list);
+        setLibrary(list);
         return list;
     } catch {
         // Offline: fall back to the last list we saw.
         const cached = cachedLibrary();
+        if (!state.library) set({ library: cached });
         mergeSongs(cached);
-        return cached;
+        return state.library;
     }
 }
 
 export function cachedLibrary() {
     try { return JSON.parse(localStorage.getItem('musicLibraryCache') || '[]'); } catch { return []; }
+}
+
+// The library lives here so every page and the player's heart agree on what's
+// saved. Each change is kept in localStorage for offline use.
+function setLibrary(list) {
+    try { localStorage.setItem('musicLibraryCache', JSON.stringify(list)); } catch { /* quota */ }
+    set({ library: list });
+    mergeSongs(list);
+}
+const currentLibrary = () => state.library || cachedLibrary();
+export const inLibrary = (videoId, s = state) => !!(s.library || []).some(x => x.videoId === videoId);
+
+export function addToLibrary(song) {
+    if (!song?.videoId || currentLibrary().some(x => x.videoId === song.videoId)) return;
+    const artist = song.artist || song.channel || '';
+    setLibrary([{ videoId: song.videoId, title: song.title, artist, thumbnail: song.thumbnail, cached: false, addedAt: Date.now() }, ...currentLibrary()]);
+    axios.post(`${API}/music/library/add`, { ...auth(), song: { videoId: song.videoId, title: song.title, artist } })
+        .catch(() => refreshLibrary());
+}
+
+// The server also takes it out of every playlist.
+export function removeFromLibrary(videoId) {
+    setLibrary(currentLibrary().filter(x => x.videoId !== videoId));
+    axios.post(`${API}/music/library/remove`, { ...auth(), videoId })
+        .then(() => refreshPlaylists())
+        .catch(() => refreshLibrary());
+}
+
+// The server now holds a ready-made MP3 for this song.
+export function markCached(videoId) {
+    setLibrary(currentLibrary().map(x => (x.videoId === videoId ? { ...x, cached: true } : x)));
 }
 
 function mergeSongs(list) {

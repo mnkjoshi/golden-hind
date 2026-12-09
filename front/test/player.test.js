@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { nextIndex, prevAction, estimateRemotePosition, nextRepeatMode, shuffleOrder, isStaleOwnEcho, musicAllowedAt, moveQueueItem, removeQueueItem, addToQueue, MAX_QUEUE } from '../src/utils/player.js';
+import { nextIndex, prevAction, estimateRemotePosition, nextRepeatMode, shuffleOrder, isStaleOwnEcho, musicAllowedAt, moveQueueItem, removeQueueItem, addToQueue, MAX_QUEUE, onlyAvailable, worksOffline } from '../src/utils/player.js';
 
 describe('nextIndex', () => {
     it('steps forward and stops or wraps at the end', () => {
@@ -150,5 +150,40 @@ describe('addToQueue', () => {
         const full = { queue: Array.from({ length: MAX_QUEUE }, (_, i) => 'v' + i), index: 0, originalQueue: null };
         expect(addToQueue(full, ['x'])).toBe(full);
         expect(addToQueue(q, [])).toBe(q);
+    });
+});
+
+describe('onlyAvailable', () => {
+    const list = ['a', 'b', 'c', 'd'].map(videoId => ({ videoId }));
+    const ids = (r) => r.list.map(s => s.videoId);
+
+    it('keeps saved songs and starts on the tapped one', () => {
+        const r = onlyAvailable(list, 2, new Set(['a', 'c', 'd']));
+        expect(ids(r)).toEqual(['a', 'c', 'd']);
+        expect(r.list[r.index].videoId).toBe('c');
+    });
+    it('starts at the next saved song when the tapped one is not saved', () => {
+        const r = onlyAvailable(list, 1, new Set(['a', 'd']));
+        expect(r.list[r.index].videoId).toBe('d');
+    });
+    it('wraps to the first saved song when none come after', () => {
+        const r = onlyAvailable(list, 3, new Set(['b']));
+        expect(r.list[r.index].videoId).toBe('b');
+    });
+    it('is null when nothing is saved', () => {
+        expect(onlyAvailable(list, 0, new Set())).toBeNull();
+    });
+});
+
+describe('worksOffline', () => {
+    it('allows downloads and the music library and playlists', () => {
+        for (const p of ['/downloads', '/downloads/play/x', '/music', '/music/library', '/music/playlists', '/music/playlist/abc', '/music/playlists/']) {
+            expect(worksOffline(p)).toBe(true);
+        }
+    });
+    it('sends everything else to Downloads', () => {
+        for (const p of ['/', '/app', '/music/search', '/detail/1', '/search']) {
+            expect(worksOffline(p)).toBe(false);
+        }
     });
 });
