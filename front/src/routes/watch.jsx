@@ -76,6 +76,9 @@ function LocalWatch() {
     const [lmSubtitles, setLmSubtitles] = useState([]);
     const [lmLoading, setLmLoading] = useState(false);
     const [lmError, setLmError] = useState(null);
+    // "Found it yourself?" — a LookMovie page link pasted after Server 1 fails.
+    const [lmLink, setLmLink] = useState('');
+    const [lmLinkStatus, setLmLinkStatus] = useState('');   // '', 'saving', or an error message
     const [skipFlash, setSkipFlash] = useState(null); // 'forward' | 'back' | null
     const [controlsVisible, setControlsVisible] = useState(true);
     // When Plyr enters desktop fullscreen it fullscreens its own .plyr element,
@@ -1641,6 +1644,30 @@ function LocalWatch() {
         localStorage.setItem('provider' + vidID, n);
     };
 
+    // Save a LookMovie page someone found themselves for this title, then retry.
+    const saveLmLink = async () => {
+        if (!lmLink.trim() || lmLinkStatus === 'saving') return;
+        setLmLinkStatus('saving');
+        try {
+            const r = await axios.post('https://ghb.mnkjoshi.ca/lookmovie/link', {
+                user: localStorage.getItem('user'), token: localStorage.getItem('token'), contentId: id, url: lmLink.trim(),
+            });
+            if (r.data?.ok) {
+                setLmLink('');
+                setLmLinkStatus('');
+                pickServer(1);
+                return;
+            }
+            setLmLinkStatus('Could not use that link.');
+        } catch (e) {
+            setLmLinkStatus(e?.response?.data?.error || 'Could not use that link.');
+        }
+    };
+    const lmSearchUrl = () => {
+        const name = type === 'tv' ? (seriesData?.name || seriesData?.title) : (data?.title || data?.name);
+        return `https://www.lookmovie2.to/${type === 'tv' ? 'shows' : 'movies'}/search/?q=${encodeURIComponent(name || '')}`;
+    };
+
     const toggleServerMenu = () => {
         if (serverMenu) { setServerMenu(null); return; }
         const r = serverBtnRef.current?.getBoundingClientRect();
@@ -2287,6 +2314,26 @@ function LocalWatch() {
                                         <button onClick={() => pickServer(2)}>Try Server 2</button>
                                         <button onClick={() => pickServer(3)}>Try Server 3</button>
                                         <button className="secondary" onClick={() => pickServer(1)}>Retry Server 1</button>
+                                    </div>
+                                    <div className="watch-lm-link">
+                                        <p className="watch-lm-link-hint">
+                                            Not finding it? <a href={lmSearchUrl()} target="_blank" rel="noopener noreferrer">Search LookMovie</a>, open the right page and paste its link here.
+                                        </p>
+                                        <div className="watch-lm-link-row">
+                                            <input
+                                                type="url"
+                                                inputMode="url"
+                                                placeholder="https://www.lookmovie2.to/…"
+                                                value={lmLink}
+                                                onChange={e => { setLmLink(e.target.value); if (lmLinkStatus && lmLinkStatus !== 'saving') setLmLinkStatus(''); }}
+                                                onKeyDown={e => { if (e.key === 'Enter') saveLmLink(); }}
+                                                aria-label="LookMovie page link"
+                                            />
+                                            <button onClick={saveLmLink} disabled={!lmLink.trim() || lmLinkStatus === 'saving'}>
+                                                {lmLinkStatus === 'saving' ? 'Checking…' : 'Use this'}
+                                            </button>
+                                        </div>
+                                        {lmLinkStatus && lmLinkStatus !== 'saving' && <p className="watch-lm-link-error">{lmLinkStatus}</p>}
                                     </div>
                                 </div>
                             )}

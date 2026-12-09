@@ -22,8 +22,9 @@ export const ALERT_LABELS = {
     settings: 'Settings',
     power_user: 'Power user',
     server: 'Server',
+    lookmovie: 'LookMovie link',
 };
-const ICONS = { error: '⚠️', signup: '👤', settings: '⚙️', power_user: '🎧', server: '🛠️' };
+const ICONS = { error: '⚠️', signup: '👤', settings: '⚙️', power_user: '🎧', server: '🛠️', lookmovie: '🔗' };
 
 const readSeen = () => {
     try { return Number(localStorage.getItem(SEEN_KEY)) || 0; } catch { return 0; }
