@@ -890,3 +890,34 @@
 
 .admin-alert-lookmovie { border-left-color: #3FA3FF; }
 .alert-pill.alert-lookmovie { color: #79c0ff; border-color: rgba(121, 192, 255, 0.4); }
+
+/* LookMovie links tab */
+.admin-lm-list { display: flex; flex-direction: column; gap: 8px; }
+.admin-lm-row {
+    display: flex; align-items: flex-start; gap: 12px;
+    padding: 12px 14px; border-radius: 10px; background: #161b22; border: 1px solid #21262d;
+}
+.admin-lm-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.admin-lm-title {
+    align-self: flex-start; display: inline-flex; align-items: center; gap: 8px;
+    padding: 0; border: none; background: none; color: #e6edf3; font: inherit; font-size: 15px; font-weight: 700; text-align: left; cursor: pointer;
+}
+.admin-lm-title:hover { color: #79c0ff; }
+.admin-lm-kind { font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #8b949e; border: 1px solid #30363d; border-radius: 999px; padding: 1px 7px; }
+.admin-lm-url { font-size: 12.5px; color: #79c0ff; overflow-wrap: anywhere; text-decoration: none; }
+.admin-lm-url:hover { text-decoration: underline; }
+.admin-lm-meta { font-size: 12px; color: #8b949e; }
+.admin-lm-meta strong { color: #c9d1d9; font-weight: 600; }
+.admin-lm-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.admin-lm-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.admin-lm-edit input {
+    flex: 1 1 240px; min-width: 0; padding: 7px 10px; border-radius: 6px;
+    border: 1px solid #30363d; background: #0d1117; color: #e6edf3; font: inherit; font-size: 13px;
+}
+.admin-lm-edit input:focus { outline: none; border-color: #3FA3FF; }
+.admin-lm-error { flex-basis: 100%; font-size: 12px; color: #f85149; }
+@media (max-width: 700px) {
+    .admin-lm-row { flex-direction: column; }
+    .admin-lm-actions { width: 100%; }
+    .admin-lm-actions .admin-moderation-btn { flex: 1; }
+}

@@ -2942,6 +2942,48 @@ app.post('/lookmovie/link', async (request, response) => {
     }
 });
 
+// Admin: every LookMovie page someone linked by hand, newest first, with who
+// added it. Removing one forgets the title's saved id too, so the next play
+// goes back to the automatic lookup.
+app.post('/admin/lookmovie-links', async (request, response) => {
+    const { user, token } = request.body;
+    if (!await AuthenticateAdmin(user, token)) return response.status(403).send("Forbidden");
+    try {
+        const links = (await admin.database().ref('lookmovieLinks').once('value')).val() || {};
+        const list = await Promise.all(Object.entries(links).map(async ([contentId, l]) => {
+            const info = await GetInfo(contentId).catch(() => null);
+            return {
+                contentId,
+                title: info?.title || info?.name || contentId,
+                year: String(info?.release_date || info?.first_air_date || '').slice(0, 4),
+                url: l?.url || '',
+                id: l?.id || '',
+                by: l?.by || 'unknown',
+                at: l?.at || 0,
+            };
+        }));
+        response.json({ links: list.sort((a, b) => b.at - a.at) });
+    } catch (error) {
+        logError(user, '/admin/lookmovie-links', error).catch(() => {});
+        response.status(500).json({ links: [] });
+    }
+});
+
+app.post('/admin/lookmovie-links/remove', async (request, response) => {
+    const { user, token, contentId } = request.body;
+    if (!await AuthenticateAdmin(user, token)) return response.status(403).send("Forbidden");
+    if (!/^[mt]\d{1,12}$/.test(String(contentId || ''))) return response.status(400).json({ error: 'Unknown title' });
+    try {
+        const db = admin.database();
+        await Promise.all([db.ref(`lookmovieLinks/${contentId}`).remove(), db.ref(`lookmovie/${contentId}`).remove()]);
+        lmIdCache.delete(contentId);
+        response.json({ ok: true });
+    } catch (error) {
+        logError(user, '/admin/lookmovie-links/remove', error).catch(() => {});
+        response.status(500).json({ error: 'Could not remove the link' });
+    }
+});
+
 // Resolve a playable LookMovie HLS stream (+ subtitles + a human title) for a
 // given content id / season / episode. Shared by the streaming endpoint and
 // the download endpoint.

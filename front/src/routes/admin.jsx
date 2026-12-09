@@ -74,6 +74,9 @@ export default function Admin() {
     const [eventFilter, setEventFilter] = useState([]);
     const [feed, setFeed] = useState(null);   // { events, total, counts, people, activeUsers }
     const [feedLoading, setFeedLoading] = useState(false);
+    // LookMovie pages linked by hand: null = not loaded yet
+    const [lmLinks, setLmLinks] = useState(null);
+    const [lmEditing, setLmEditing] = useState(null);   // { contentId, url, error, saving }
     const [moderationStatus, setModerationStatus] = useState('');
 
     const user = localStorage.getItem('user');
@@ -167,6 +170,33 @@ export default function Admin() {
         if (tab === 'analytics') loadFeed();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [tab, hideMine, userFilter, eventFilter.join(',')]);
+    const loadLmLinks = async () => {
+        try {
+            const r = await axios.post(`${BASE_URL}/admin/lookmovie-links`, { user, token });
+            setLmLinks(r.data?.links || []);
+        } catch { setLmLinks([]); }
+    };
+    useEffect(() => {
+        if (tab === 'lookmovie') loadLmLinks();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [tab]);
+    const removeLmLink = async (l) => {
+        if (!window.confirm(`Remove the saved LookMovie page for "${l.title}"? The next play goes back to the automatic lookup.`)) return;
+        try { await axios.post(`${BASE_URL}/admin/lookmovie-links/remove`, { user, token, contentId: l.contentId }); } catch { /* the reload shows what stuck */ }
+        loadLmLinks();
+    };
+    const saveLmEdit = async () => {
+        if (!lmEditing?.url.trim()) return;
+        setLmEditing(e => ({ ...e, saving: true, error: '' }));
+        try {
+            await axios.post(`${BASE_URL}/lookmovie/link`, { user, token, contentId: lmEditing.contentId, url: lmEditing.url.trim() });
+            setLmEditing(null);
+            loadLmLinks();
+        } catch (e) {
+            setLmEditing(ed => ({ ...ed, saving: false, error: e?.response?.data?.error || 'Could not use that link.' }));
+        }
+    };
+
     const toggleHideMine = () => setHideMine(v => {
         try { localStorage.setItem('adminHideMine', v ? '0' : '1'); } catch { /* noop */ }
         return !v;
@@ -386,6 +416,13 @@ export default function Admin() {
                         <span className="tab-badge">{alerts.length}</span>
                     </button>
                     <button
+                        className={`admin-tab ${tab === 'lookmovie' ? 'active' : ''}`}
+                        onClick={() => setTab('lookmovie')}
+                    >
+                        LookMovie
+                        {lmLinks && <span className="tab-badge">{lmLinks.length}</span>}
+                    </button>
+                    <button
                         className={`admin-tab ${tab === 'analytics' ? 'active' : ''}`}
                         onClick={() => setTab('analytics')}
                     >
@@ -453,6 +490,57 @@ export default function Admin() {
                                         <span className={`event-pill alert-pill alert-${a.type}`}>{ALERT_LABELS[a.type] || a.type}</span>
                                         <span className="admin-alert-row-msg">{a.message}</span>
                                         <span className="admin-alert-row-time">{new Date(a.timestamp).toLocaleString()}</span>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* LOOKMOVIE TAB — pages people linked by hand when the lookup failed */}
+                {tab === 'lookmovie' && (
+                    <div className="admin-panel">
+                        <h2 className="panel-title">LookMovie links <span className="panel-subtitle-inline">(set by hand)</span></h2>
+                        {lmLinks === null ? (
+                            <div className="admin-modal-loading"><div className="admin-spinner"></div></div>
+                        ) : lmLinks.length === 0 ? (
+                            <div className="admin-empty">
+                                <span className="admin-empty-icon">✓</span>
+                                <p>No links yet. When Server 1 can&apos;t find a title, people can paste its LookMovie page, and it shows up here.</p>
+                            </div>
+                        ) : (
+                            <div className="admin-lm-list">
+                                {lmLinks.map(l => (
+                                    <div key={l.contentId} className="admin-lm-row">
+                                        <div className="admin-lm-main">
+                                            <button className="admin-lm-title" onClick={() => navigate(`/detail/${l.contentId}`)}>
+                                                {l.title}{l.year ? ` (${l.year})` : ''}
+                                                <span className="admin-lm-kind">{l.contentId[0] === 't' ? 'Show' : 'Movie'}</span>
+                                            </button>
+                                            <a className="admin-lm-url" href={l.url} target="_blank" rel="noopener noreferrer">{l.url.replace(/^https:\/\/www\./, '')}</a>
+                                            <span className="admin-lm-meta">Added by <strong>{l.by}</strong>{l.at ? ` · ${new Date(l.at).toLocaleString()}` : ''}</span>
+                                            {lmEditing?.contentId === l.contentId && (
+                                                <div className="admin-lm-edit">
+                                                    <input
+                                                        type="url"
+                                                        value={lmEditing.url}
+                                                        placeholder="https://www.lookmovie2.to/…"
+                                                        onChange={e => setLmEditing(ed => ({ ...ed, url: e.target.value, error: '' }))}
+                                                        onKeyDown={e => { if (e.key === 'Enter') saveLmEdit(); if (e.key === 'Escape') setLmEditing(null); }}
+                                                        autoFocus
+                                                    />
+                                                    <button className="admin-moderation-btn" onClick={saveLmEdit} disabled={lmEditing.saving}>{lmEditing.saving ? 'Checking…' : 'Save'}</button>
+                                                    <button className="admin-moderation-btn" onClick={() => setLmEditing(null)}>Cancel</button>
+                                                    {lmEditing.error && <span className="admin-lm-error">{lmEditing.error}</span>}
+                                                </div>
+                                            )}
+                                        </div>
+                                        {lmEditing?.contentId !== l.contentId && (
+                                            <div className="admin-lm-actions">
+                                                <button className="admin-moderation-btn" onClick={() => setLmEditing({ contentId: l.contentId, url: l.url, error: '', saving: false })}>Change</button>
+                                                <button className="admin-moderation-btn danger" onClick={() => removeLmLink(l)}>Remove</button>
+                                            </div>
+                                        )}
                                     </div>
                                 ))}
                             </div>
