@@ -38,6 +38,7 @@ import {
 } from "react-router-dom";
 
 import { syncMusicRoute } from './player/musicPlayer.js';
+import { worksOffline } from './utils/player.js';
 
 const router = createBrowserRouter([
   {
@@ -152,10 +153,11 @@ const router = createBrowserRouter([
   }
 ])
 
-// With no connection, only downloads work — keep the app on the Downloads
-// page (any other page would just fail to load its data).
+// With no connection, only Downloads and the music library/playlists work
+// (they run on data kept on the device) — any other page would just fail to
+// load, so it goes to Downloads.
 const keepOffline = () => {
-  if (!navigator.onLine && !window.location.pathname.startsWith('/downloads')) {
+  if (!navigator.onLine && !worksOffline(window.location.pathname)) {
     router.navigate('/downloads', { replace: true });
   }
 };

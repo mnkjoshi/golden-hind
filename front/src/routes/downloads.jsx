@@ -1,10 +1,11 @@
 // Everything saved on this device. With no connection the app routes here
-// (see main.jsx), so it must work without any API call: songs come from
+// (see main.jsx; the music library and playlists also work offline), so it must work without any API call: songs come from
 // IndexedDB + the last cached My Songs list, videos from Cache Storage +
 // localStorage metadata, and art from the saved-art cache.
 import { useNavigate, useParams } from 'react-router-dom';
 // eslint flags React as unused, but JSX here compiles with the classic runtime.
 import React, { useEffect, useRef, useState } from 'react';
+import useOnline from '../utils/useOnline.js';
 import Topbar from '../components/topbar.jsx';
 import CoverArt from '../components/coverArt.jsx';
 import { playQueue, cachedLibrary, useMusicPlayer, currentSong } from '../player/musicPlayer.js';
@@ -13,17 +14,6 @@ import { listVideos, removeVideo, offlineVideoUrl } from '../player/offlineVideo
 import '../stylesheets/downloads.css';
 
 const formatSize = (bytes) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`);
-
-function useOnline() {
-    const [online, setOnline] = useState(navigator.onLine);
-    useEffect(() => {
-        const up = () => setOnline(true), down = () => setOnline(false);
-        window.addEventListener('online', up);
-        window.addEventListener('offline', down);
-        return () => { window.removeEventListener('online', up); window.removeEventListener('offline', down); };
-    }, []);
-    return online;
-}
 
 export default function Downloads() {
     const navigate = useNavigate();
@@ -59,7 +49,13 @@ export default function Downloads() {
             <div className="dl-content">
                 <h1 className="dl-title">Downloads</h1>
                 {!online ? (
-                    <div className="dl-banner offline">{"You're offline — showing what's saved on this device."}</div>
+                    <div className="dl-banner offline">
+                        {"You're offline — showing what's saved on this device."}
+                        <span className="dl-banner-links">
+                            <button onClick={() => navigate('/music/playlists')}>Playlists</button>
+                            <button onClick={() => navigate('/music/library')}>Library</button>
+                        </span>
+                    </div>
                 ) : (
                     <div className="dl-banner">
                         Saved on this device{usage ? ` · ${formatSize(usage)} used` : ''}

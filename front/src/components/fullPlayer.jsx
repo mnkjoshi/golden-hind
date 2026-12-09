@@ -7,6 +7,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
     useMusicPlayer, currentSong, isActiveHere, displayPosition, remoteIsStale, coverUrl, deviceName,
     togglePlay, next, prev, seek, setShuffle, setRepeat, transferHere, setExpanded, setQueueOpen, setLyricsOpen, streamUrl,
+    inLibrary, addToLibrary, removeFromLibrary,
 } from '../player/musicPlayer.js';
 import { formatClock } from '../utils/remote.js';
 import { nextRepeatMode } from '../utils/player.js';
@@ -29,6 +30,8 @@ const I = {
     playlistAdd: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h12M3 12h12M3 18h7M18 14v7M14.5 17.5h7" /></svg>,
     download: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 15V3m0 12-4-4m4 4 4-4M4 21h16" /></svg>,
     lyrics: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /><path d="M8 9h8M8 13h5" /></svg>,
+    heart: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z" /></svg>,
+    heartFilled: <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z" /></svg>,
     queue: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h13M3 12h13M3 18h9" /><path d="M17 15.5v5l4-2.5-4-2.5z" fill="currentColor" /></svg>,
 };
 
@@ -144,8 +147,11 @@ export default function FullPlayer() {
                     </div>
 
                     <div className="fp-info">
-                        <div className="fp-title">{song.title}</div>
-                        <div className="fp-artist">{song.artist}</div>
+                        <div className="fp-info-text">
+                            <div className="fp-title">{song.title}</div>
+                            <div className="fp-artist">{song.artist}</div>
+                        </div>
+                        <LibraryHeart song={song} saved={inLibrary(song.videoId, s)} />
                     </div>
                 </>
             )}
@@ -201,5 +207,29 @@ export default function FullPlayer() {
             </div>
             {s.blocked && here && <button className="fp-blocked" onClick={() => togglePlay(false)}>Tap to resume playback</button>}
         </div>
+    );
+}
+
+// Save the playing song to the library (e.g. one from recommendations), or
+// take it out — which also drops it from every playlist, so that asks first.
+function LibraryHeart({ song, saved }) {
+    const [pop, setPop] = useState(false);
+    const toggle = () => {
+        if (saved) {
+            if (window.confirm(`Remove “${song.title}” from your library? It also comes out of your playlists.`)) removeFromLibrary(song.videoId);
+            return;
+        }
+        addToLibrary(song);
+        setPop(true);
+    };
+    return (
+        <button
+            className={`fp-icon fp-heart${saved ? ' on' : ''}${pop ? ' pop' : ''}`}
+            onClick={toggle}
+            onAnimationEnd={() => setPop(false)}
+            aria-label={saved ? 'Remove from your library' : 'Save to your library'}
+            aria-pressed={saved}
+            title={saved ? 'In your library' : 'Save to your library'}
+        >{saved ? I.heartFilled : I.heart}</button>
     );
 }

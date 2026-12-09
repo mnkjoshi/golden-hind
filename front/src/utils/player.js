@@ -58,6 +58,28 @@ export function musicAllowedAt(pathname) {
     return p === '/app' || p === '/music' || p.startsWith('/music/') || p === '/downloads';
 }
 
+// Offline, only songs saved on the device can play. Keeps those from `list`
+// and starts at the tapped song, or the next saved one after it (wrapping to
+// the first). Null when none are saved.
+export function onlyAvailable(list, index, available) {
+    const kept = [];
+    let start = -1;
+    (list || []).forEach((s, i) => {
+        if (!available.has(s.videoId)) return;
+        if (start === -1 && i >= index) start = kept.length;
+        kept.push(s);
+    });
+    if (!kept.length) return null;
+    return { list: kept, index: start === -1 ? 0 : start };
+}
+
+// Pages that still work with no connection.
+export function worksOffline(pathname) {
+    const p = String(pathname || '').replace(/\/+$/, '') || '/';
+    return p === '/downloads' || p.startsWith('/downloads/') || p === '/music'
+        || p === '/music/library' || p === '/music/playlists' || p.startsWith('/music/playlist/');
+}
+
 // ── Queue editing ("Up next") ───────────────────────────────────────────────
 // Each takes { queue, index, originalQueue } and returns the same shape with
 // `index` still on the song that's playing. originalQueue (the order to

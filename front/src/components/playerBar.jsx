@@ -8,6 +8,7 @@ import {
     useMusicPlayer, ensureStarted, currentSong, isActiveHere, displayPosition,
     togglePlay, next, prev, seek, setShuffle, setRepeat, transferHere, remoteIsStale,
     setVolume, getVolume, streamUrl, setExpanded, closePlayer, openQueue,
+    inLibrary, addToLibrary, removeFromLibrary,
 } from '../player/musicPlayer.js';
 import FullPlayer from './fullPlayer.jsx';
 import { listOffline, saveOffline, removeOffline } from '../player/offlineSongs.js';
@@ -159,13 +160,13 @@ export default function PlayerBar() {
             </div>
         </div>
         {s.expanded && <FullPlayer />}
-        {optionsOpen && <OptionsSheet song={song} here={here} onClose={() => setOptionsOpen(false)} />}
+        {optionsOpen && <OptionsSheet song={song} here={here} saved={inLibrary(song.videoId, s)} onClose={() => setOptionsOpen(false)} />}
         </>
     );
 }
 
 // ⋯ sheet for the current song.
-function OptionsSheet({ song, here, onClose }) {
+function OptionsSheet({ song, here, saved, onClose }) {
     const sheet = useSheet(onClose);
     const navigate = useNavigate();
     const [onPhone, setOnPhone] = useState(false);
@@ -195,6 +196,13 @@ function OptionsSheet({ song, here, onClose }) {
                 </span>
             </div>
             <button onClick={() => { sheet.close(); setExpanded(true); }}>Open player</button>
+            {saved ? (
+                <button onClick={() => {
+                    if (window.confirm(`Remove “${song.title}” from your library? It also comes out of your playlists.`)) sheet.close(() => removeFromLibrary(song.videoId));
+                }}>Remove from library</button>
+            ) : (
+                <button onClick={() => sheet.close(() => addToLibrary(song))}>Save to library</button>
+            )}
             <button onClick={() => sheet.close(() => openPlaylistPicker(song))}>Add to playlist</button>
             <a href={streamUrl(song.videoId, true)} onClick={() => sheet.close()}>Download MP3</a>
             <button onClick={togglePhone} disabled={phoneBusy}>{phoneBusy ? 'Saving…' : onPhone ? 'Remove from this device' : 'Save to this device'}</button>
