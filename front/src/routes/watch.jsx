@@ -10,6 +10,7 @@ import Topbar from "../components/topbar"
 import { RemotePlayback, getRemoteTarget } from "../components/remote.jsx"
 import { saveVideo, isVideoSaved, videoKey, waitUntilPrepared, videoFileUrl } from "../player/offlineVideos.js"
 import UserAvatar from '../components/userAvatar.jsx';
+import { parsePlayback, resumeAt, isErrorClip, reportsPlayback } from '../utils/embed.js';
 
 const SERVERS = [
     { n: 1, desc: 'Built-in player - subtitles, casting, downloads' },
@@ -44,6 +45,39 @@ function lookmovieStreamUrl(url, subs, subsKey) {
         return `https://ghb.mnkjoshi.ca/proxy/hls-with-subs?url=${encodeURIComponent(url)}&subsKey=${encodeURIComponent(subsKey)}`;
     }
     return `https://ghb.mnkjoshi.ca/proxy/hls?url=${encodeURIComponent(url)}`;
+}
+
+// ── Saved position (same keys for every server that reports playback) ──
+const posKeyFor = (id, season, episode) => (id.startsWith('t') ? `playbackPos_${id}_s${season}_e${episode}` : `playbackPos_${id}`);
+
+function savePositionHere(posKey, id, time, duration) {
+    localStorage.setItem(posKey, time);
+    // Series-level percentage for the Continue Watching cards on /app.
+    // Tracks the *currently watching* episode/movie regardless of season.
+    if (duration > 0) localStorage.setItem('playbackPct_' + id, Math.min(1, Math.max(0, time / duration)).toFixed(3));
+}
+
+function savePositionToAccount(posKey, id, time, duration) {
+    const u = localStorage.getItem('user'), t = localStorage.getItem('token');
+    if (!u || !t) return;
+    axios.post('https://ghb.mnkjoshi.ca/position/update', {
+        user: u, token: t, posKey, contentId: id, position: time, duration,
+        pct: duration > 0 ? Math.min(1, Math.max(0, time / duration)) : 0,
+    }).catch(() => {});
+}
+
+// Played to the end: forget the position so it doesn't reopen mid-credits,
+// and mark the episode watched on the detail page.
+function finishPosition(posKey, id, season, episode) {
+    localStorage.removeItem(posKey);
+    localStorage.removeItem('playbackPct_' + id);
+    savePositionToAccount(posKey, id, 0, 0);
+    const u = localStorage.getItem('user'), t = localStorage.getItem('token');
+    if (!u || !t || !id.startsWith('t')) return;
+    axios.post('https://ghb.mnkjoshi.ca/watched/update', {
+        user: u, token: t, contentId: id,
+        season: parseInt(season) || 1, episodes: [parseInt(episode) || 1], watched: true,
+    }).catch(() => {});
 }
 
 export default function Watch() {
@@ -960,6 +994,62 @@ function LocalWatch() {
             .catch(() => {});
     }, [provider, season, episode, progressReady, lmUrl]);
 
+    // Embedded servers that report playback: look up where to resume before
+    // loading the player (the start time is part of its URL).
+    const embedKey = `${provider}|${posKeyFor(id, season, episode)}`;
+    const [embedStart, setEmbedStart] = useState({ key: null, at: 0 });
+    // Error clip handling: the key it happened on, and one to play regardless.
+    const [embedFailed, setEmbedFailed] = useState(null);
+    const embedPlayAnywayRef = useRef(null);
+    useEffect(() => {
+        if (!reportsPlayback(provider) || !progressReady) return;
+        const posKey = posKeyFor(id, season, episode);
+        let done = false;
+        const start = (at) => { if (!done) { done = true; setEmbedStart({ key: embedKey, at }); } };
+        const local = localStorage.getItem(posKey);
+        const u = localStorage.getItem('user'), t = localStorage.getItem('token');
+        if (partyRoomIdRef.current) { start(0); return; }
+        // Don't hold the video up for long if the lookup is slow.
+        const timer = setTimeout(() => start(resumeAt(local, 0, 0)), 2500);
+        axios.post('https://ghb.mnkjoshi.ca/position/retrieve', { user: u, token: t, posKey })
+            .then(r => start(resumeAt(local, r.data?.position, Number(r.data?.duration) || 0)))
+            .catch(() => start(resumeAt(local, 0, 0)));
+        // Forget it on the way out, so coming back looks the position up again.
+        return () => { done = true; clearTimeout(timer); setEmbedStart({ key: null, at: 0 }); };
+    }, [embedKey, progressReady]);
+
+    // …then save the position as it plays, like Server 1 does.
+    useEffect(() => {
+        if (!reportsPlayback(provider) || !progressReady) return;
+        const posKey = posKeyFor(id, season, episode);
+        let lastHere = 0, lastAccount = 0;
+        const handler = (e) => {
+            if (e.source !== document.getElementById('watch-player-file')?.contentWindow) return;
+            const p = parsePlayback(e, id.startsWith('t') ? { provider, tmdbId: vidID, season, episode } : { provider, tmdbId: vidID });
+            if (!p) return;
+            if (isErrorClip(p.duration)) {
+                if (embedPlayAnywayRef.current !== embedKey) setEmbedFailed(embedKey);
+                return;
+            }
+            if (p.event === 'ended') return finishPosition(posKey, id, season, episode);
+            if (!(p.time > 5) || !(p.duration > 0)) return;
+            const now = Date.now();
+            // Pausing or seeking saves right away; it's often the last we hear.
+            const settle = p.event === 'pause' || p.event === 'seeked';
+            if (settle || now - lastHere > 5000) {
+                lastHere = now;
+                savePositionHere(posKey, id, p.time, p.duration);
+            }
+            // Not in the last moments: that save could land after the reset on 'ended'.
+            if (p.time < p.duration - 2 && (settle || now - lastAccount > 15000)) {
+                lastAccount = now;
+                savePositionToAccount(posKey, id, p.time, p.duration);
+            }
+        };
+        window.addEventListener('message', handler);
+        return () => window.removeEventListener('message', handler);
+    }, [embedKey, progressReady]);
+
     // Warm the next episode's stream ~25s into the current one so advancing
     // (auto-next, up-next, or the next button) is near-instant. Only for the
     // HLS provider and only when a next episode exists.
@@ -1319,26 +1409,13 @@ function LocalWatch() {
                 const now = Date.now();
                 if (now - lastSaved > 5000 && player.currentTime > 5) {
                     lastSaved = now;
-                    localStorage.setItem(posKey, player.currentTime);
-                    // Series-level percentage for the Continue Watching cards on /app.
-                    // Tracks the *currently watching* episode/movie regardless of season.
-                    if (player.duration > 0) {
-                        const pct = Math.min(1, Math.max(0, player.currentTime / player.duration));
-                        localStorage.setItem('playbackPct_' + id, pct.toFixed(3));
-                    }
+                    savePositionHere(posKey, id, player.currentTime, player.duration);
                 }
                 // Persist to the server less often (every 15s) so resume works
                 // across devices without hammering the API.
                 if (now - lastServerSaved > 15000 && player.currentTime > 5 && player.duration > 0) {
                     lastServerSaved = now;
-                    const u = localStorage.getItem('user'), t = localStorage.getItem('token');
-                    if (u && t) {
-                        axios.post('https://ghb.mnkjoshi.ca/position/update', {
-                            user: u, token: t, posKey, contentId: id,
-                            position: player.currentTime, duration: player.duration,
-                            pct: Math.min(1, Math.max(0, player.currentTime / player.duration)),
-                        }).catch(() => {});
-                    }
+                    savePositionToAccount(posKey, id, player.currentTime, player.duration);
                 }
                 const { autoNext: an, episode: ep, season: se, maxEp: mEp, maxSe: mSe } = playbackStateRef.current;
                 if (an === 1 && !upNextShown && !upNextDismissedRef.current && player.duration > 0) {
@@ -1381,25 +1458,8 @@ function LocalWatch() {
 
             // Auto-next for provider 4 — execute immediately on end (popup already showing from 95%)
             player.on('ended', () => {
-                localStorage.removeItem(posKey);
-                localStorage.removeItem('playbackPct_' + id);
-                // Reset the server-side resume position so finished content
-                // doesn't reopen mid-credits next time.
                 resumePosRef.current = 0;
-                const u = localStorage.getItem('user'), t = localStorage.getItem('token');
-                if (u && t) {
-                    axios.post('https://ghb.mnkjoshi.ca/position/update', {
-                        user: u, token: t, posKey, contentId: id, position: 0, duration: 0, pct: 0,
-                    }).catch(() => {});
-                    // Finishing an episode marks it watched on the detail page.
-                    if (id.slice(0, 1) === 't') {
-                        const { episode: wEp, season: wSe } = playbackStateRef.current;
-                        axios.post('https://ghb.mnkjoshi.ca/watched/update', {
-                            user: u, token: t, contentId: id,
-                            season: parseInt(wSe) || 1, episodes: [parseInt(wEp) || 1], watched: true,
-                        }).catch(() => {});
-                    }
-                }
+                finishPosition(posKey, id, playbackStateRef.current.season, playbackStateRef.current.episode);
                 const { autoNext: an, episode: ep, season: se, maxEp: mEp, maxSe: mSe } = playbackStateRef.current;
                 if (an !== 1 || upNextDismissedRef.current) return;
                 if (upNextInfoRef.current) {
@@ -1853,7 +1913,7 @@ function LocalWatch() {
             if (event.data?.data?.event !== 'ended') return;
             // Some hosts play a ~1 minute error clip when a stream won't load;
             // finishing that isn't finishing the episode.
-            if (event.data.data.duration > 0 && event.data.data.duration < 90) return;
+            if (isErrorClip(event.data.data.duration)) return;
             const { autoNext: an, episode: ep, season: se, maxEp: mEp, maxSe: mSe } = playbackStateRef.current;
             if (an !== 1 || upNextDismissedRef.current) return;
             const nextEp = parseInt(ep) < parseInt(mEp) ? parseInt(ep) + 1 : 1;
@@ -1925,7 +1985,7 @@ function LocalWatch() {
         } else if (provider == 4) {
             // Its own next-episode button stays off: it would change episode
             // without this page knowing.
-            const look = 'primaryColor=3FA3FF&secondaryColor=6db8ff&poster=true';
+            const look = 'primaryColor=3FA3FF&secondaryColor=6db8ff&poster=true' + (embedStart.at ? `&startAt=${embedStart.at}` : '');
             if (type == 'movie') {
                 video = `https://vidora.ac/movie/${vidID}?${look}&autoplay=false`
             } else {
@@ -2417,6 +2477,19 @@ function LocalWatch() {
                                 return fsHost ? createPortal(overlays, fsHost) : overlays;
                             })()}
                         </>
+                    ) : embedFailed === embedKey ? (
+                        <div className="watch-lm-state watch-lm-error">
+                            <p>⚠ Server {provider} can&apos;t load this one right now.</p>
+                            <div className="watch-lm-error-actions">
+                                {SERVERS.filter(s => s.n !== parseInt(provider)).map(s => (
+                                    <button key={s.n} onClick={() => { setEmbedFailed(null); pickServer(s.n); }}>Try Server {s.n}</button>
+                                ))}
+                                <button className="secondary" onClick={() => setEmbedFailed(null)}>Retry Server {provider}</button>
+                                <button className="secondary" onClick={() => { embedPlayAnywayRef.current = embedKey; setEmbedFailed(null); }}>Play anyway</button>
+                            </div>
+                        </div>
+                    ) : reportsPlayback(provider) && embedStart.key !== embedKey ? (
+                        <div className="watch-lm-state"><div className="watch-lm-spinner" /></div>
                     ) : (
                         <iframe
                             referrerpolicy="origin"
