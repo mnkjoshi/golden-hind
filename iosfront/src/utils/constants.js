@@ -57,14 +57,16 @@ export const API_ENDPOINTS = {
 
 // Video providers — mirrors the web app's numbering.
 // 1 = LookMovie (native HLS via hls.js in a WebView; supports AirPlay,
-// subtitles, resume, and watch-party sync). 2 = VidLink, 3 = VidSrc (iframes).
+// subtitles, resume, and watch-party sync). 2 = VidLink, 3 = VidSrc,
+// 4 = Vidora (iframes).
 export const VIDEO_PROVIDERS = {
   LOOKMOVIE: 1,
   VIDLINK: 2,
   VIDSRC: 3,
+  VIDORA: 4,
 };
 
-// iframe URL for the embed providers (2 and 3). Provider 1 is resolved
+// iframe URL for the embed providers (2 to 4). Provider 1 is resolved
 // server-side and played through the HLS WebView player instead.
 export const getVideoUrl = (provider, type, vidID, season = 1, episode = 1, autoPlay = false) => {
   if (provider === VIDEO_PROVIDERS.VIDLINK) {
@@ -77,6 +79,12 @@ export const getVideoUrl = (provider, type, vidID, season = 1, episode = 1, auto
       return `https://vidsrc.me/embed/${type}?tmdb=${vidID}`;
     }
     return `https://vidsrc.me/embed/${type}?tmdb=${vidID}&season=${season}&episode=${episode}&autoplay=${autoPlay}`;
+  } else if (provider === VIDEO_PROVIDERS.VIDORA) {
+    const look = 'primaryColor=3FA3FF&secondaryColor=6db8ff&poster=true';
+    if (type === 'movie') {
+      return `https://vidora.ac/movie/${vidID}?${look}&autoplay=false`;
+    }
+    return `https://vidora.ac/tv/${vidID}/${season}/${episode}?${look}&autoplay=${autoPlay ? "true" : "false"}`;
   }
   return '';
 };

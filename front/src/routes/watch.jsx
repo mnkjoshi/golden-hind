@@ -15,7 +15,19 @@ const SERVERS = [
     { n: 1, desc: 'Built-in player - subtitles, casting, downloads' },
     { n: 2, desc: 'Embedded player (VidLink)' },
     { n: 3, desc: 'Embedded player (VidSrc)' },
+    { n: 4, desc: 'Embedded player (Vidora)' },
 ];
+
+// "4" used to mean LookMovie (now Server 1). Clear choices saved back then,
+// once, so those titles don't open on Vidora instead.
+try {
+    if (!localStorage.getItem('serverNumbersV2')) {
+        Object.keys(localStorage)
+            .filter(k => /^provider\d+$/.test(k) && localStorage.getItem(k) === '4')
+            .forEach(k => localStorage.removeItem(k));
+        localStorage.setItem('serverNumbersV2', '1');
+    }
+} catch { /* storage unavailable */ }
 
 
 // While this browser is remote-controlling another device, the watch route
@@ -57,7 +69,12 @@ function LocalWatch() {
     const [autoNext, setAutoNext] = useState(0);
     const [autoPlay, setAutoPlay] = useState(0);
 
-    const [provider, setProvider] = useState(1);
+    // Start on the server saved for this title, so Server 1 isn't looked up
+    // (and its failure doesn't override the choice) when another was picked.
+    const [provider, setProvider] = useState(() => {
+        const saved = parseInt(localStorage.getItem('provider' + vidID));
+        return SERVERS.some(s => s.n === saved) ? saved : 1;
+    });
     // Server picker. Server 1 auto-falls back to 3 when it can't load, but a
     // MANUAL pick of Server 1 never bounces — it shows the error with
     // one-tap alternatives instead (otherwise the fallback fights the user).
@@ -884,7 +901,10 @@ function LocalWatch() {
         setLmUrl(null);
         setLmError(null);
         setLmLoading(true);
+        // Set once the server or episode changes: a late answer is ignored.
+        let stale = false;
         const fail = () => {
+            if (stale) return;
             setLmFailedFor(epKey);
             if (manual) {
                 setLmError("Server 1 couldn't load this one. Try another server.");
@@ -899,6 +919,7 @@ function LocalWatch() {
             url: 'https://ghb.mnkjoshi.ca/server/lookmovie',
             data: { user, token, id, season, episode, subLang: preferredSubtitleLang() }
         }).then(r => {
+            if (stale) return;
             // if (r.data.dbg) console.group('[LookMovie Debug]'), r.data.dbg.forEach(l => console.log(l)), console.groupEnd();
             if (r.data.success) {
                 setLmFailedFor(k => (k === epKey ? null : k));
@@ -908,7 +929,8 @@ function LocalWatch() {
             } else {
                 fail();
             }
-        }).catch(fail).finally(() => setLmLoading(false));
+        }).catch(fail).finally(() => { if (!stale) setLmLoading(false); });
+        return () => { stale = true; };
     }, [provider, season, episode, progressReady, lmRetry]);
 
     // Fetch the cross-device resume position for the current episode/movie.
@@ -1825,10 +1847,13 @@ function LocalWatch() {
         return () => { window.open = originalOpen; };
     }, []);
 
-    // Auto-next for iframe providers (2–3) — show popup + start countdown on ended
+    // Auto-next for iframe providers (2–4) — show popup + start countdown on ended
     useEffect(() => {
         const handler = (event) => {
             if (event.data?.data?.event !== 'ended') return;
+            // Some hosts play a ~1 minute error clip when a stream won't load;
+            // finishing that isn't finishing the episode.
+            if (event.data.data.duration > 0 && event.data.data.duration < 90) return;
             const { autoNext: an, episode: ep, season: se, maxEp: mEp, maxSe: mSe } = playbackStateRef.current;
             if (an !== 1 || upNextDismissedRef.current) return;
             const nextEp = parseInt(ep) < parseInt(mEp) ? parseInt(ep) + 1 : 1;
@@ -1897,6 +1922,15 @@ function LocalWatch() {
             } else {
                 video = `https://vidsrc.me/embed/${type}?tmdb=${vidID}&season=${season}&episode=${episode}&autoplay=${autoPlay}`
             }
+        } else if (provider == 4) {
+            // Its own next-episode button stays off: it would change episode
+            // without this page knowing.
+            const look = 'primaryColor=3FA3FF&secondaryColor=6db8ff&poster=true';
+            if (type == 'movie') {
+                video = `https://vidora.ac/movie/${vidID}?${look}&autoplay=false`
+            } else {
+                video = `https://vidora.ac/tv/${vidID}/${season}/${episode}?${look}&autoplay=${autoPlay == 1 ? "true" : "false"}`
+            }
         }
         
     }
@@ -1918,7 +1952,7 @@ function LocalWatch() {
 
         if (!(localStorage.getItem("provider" + vidID) == null)) {
             const saved = parseInt(localStorage.getItem("provider" + vidID));
-            if (saved >= 1 && saved <= 3) {
+            if (SERVERS.some(s => s.n === saved)) {
                 setProvider(saved)
             } else {
                 localStorage.setItem("provider" + vidID, 1)
@@ -2313,6 +2347,7 @@ function LocalWatch() {
                                     <div className="watch-lm-error-actions">
                                         <button onClick={() => pickServer(2)}>Try Server 2</button>
                                         <button onClick={() => pickServer(3)}>Try Server 3</button>
+                                        <button onClick={() => pickServer(4)}>Try Server 4</button>
                                         <button className="secondary" onClick={() => pickServer(1)}>Retry Server 1</button>
                                     </div>
                                     <div className="watch-lm-link">
