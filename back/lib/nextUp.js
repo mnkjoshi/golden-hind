@@ -3,7 +3,7 @@
 //
 // Opening an episode marks it watched, so "watched" really means "started".
 // What tells a half-watched episode apart is its saved playback position
-// (server 1 only): partway through means resume it; otherwise move on to the
+// (servers 1 and 4): partway through means resume it; otherwise move on to the
 // next episode that isn't marked watched, stopping at the last one aired.
 
 const RESUME_MIN = 0.02;
