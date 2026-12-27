@@ -32,6 +32,13 @@ describe('iosfront getVideoUrl', () => {
         expect(getVideoUrl(VIDEO_PROVIDERS.VIDSRC, 'tv', '55', 1, 4))
             .toContain('season=1&episode=4');
     });
+
+    it('Vidora (provider 4) builds movie + episode embed URLs', () => {
+        expect(getVideoUrl(VIDEO_PROVIDERS.VIDORA, 'movie', '123')).toContain('vidora.ac/movie/123?');
+        const tv = getVideoUrl(VIDEO_PROVIDERS.VIDORA, 'tv', '99', 2, 3, true);
+        expect(tv).toContain('vidora.ac/tv/99/2/3?');
+        expect(tv).toContain('autoplay=true');
+    });
 });
 
 describe('iosfront buildPlayerHtml', () => {

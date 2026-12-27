@@ -210,7 +210,7 @@ export default function WatchScreen({ navigation, route }) {
     setWebViewKey(k => k + 1);
   }, [streamUrl, resumePos, partyRoomId, provider]);
 
-  // Embed providers (2/3) reload on episode/provider change.
+  // Embed providers (2-4) reload on episode/provider change.
   useEffect(() => {
     if (provider !== VIDEO_PROVIDERS.LOOKMOVIE) setWebViewKey(k => k + 1);
   }, [season, episode, provider]);
@@ -326,7 +326,7 @@ export default function WatchScreen({ navigation, route }) {
   };
 
   const cycleProvider = () => {
-    setProvider(p => (p >= 3 ? 1 : p + 1));
+    setProvider(p => (p >= 4 ? 1 : p + 1));
   };
 
   const downloadTitle = () => {
@@ -429,7 +429,7 @@ export default function WatchScreen({ navigation, route }) {
   const handleShouldStartLoadWithRequest = (request) => {
     const { url } = request;
     if (url.startsWith('about:') || url.startsWith('data:')) return true;
-    return url.includes('vidsrc') || url.includes('vidlink') || url.includes('cloudnestra');
+    return url.includes('vidsrc') || url.includes('vidlink') || url.includes('vidora.ac') || url.includes('cloudnestra');
   };
 
   return (
@@ -601,6 +601,7 @@ export default function WatchScreen({ navigation, route }) {
               { p: VIDEO_PROVIDERS.LOOKMOVIE, label: 'Server 1' },
               { p: VIDEO_PROVIDERS.VIDLINK, label: 'Server 2' },
               { p: VIDEO_PROVIDERS.VIDSRC, label: 'Server 3' },
+              { p: VIDEO_PROVIDERS.VIDORA, label: 'Server 4' },
             ].map(({ p, label }) => (
               <TouchableOpacity
                 key={p}
