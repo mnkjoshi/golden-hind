@@ -158,7 +158,7 @@ Returns `{ "key": "youtubeVideoKey" }` (key is `null` if no trailer found).
 | GET | `/proxy/hls` | Proxies HLS `.m3u8` / `.ts` segments (rewrites URLs, injects CORS headers) |
 | GET | `/proxy/subtitle` | Proxies subtitle files with CORS headers |
 | POST | `/server/lookmovie` | Resolves a LookMovie stream URL from a TMDB ID and media type |
-| POST | `/server/mbox` | Server 5: MP4 qualities and subtitles from a TMDB ID and media type |
+| POST | `/server/cdn` | Server 5: HLS stream (via the HLS proxy) and subtitles from a TMDB ID and media type |
 
 ### Books
 

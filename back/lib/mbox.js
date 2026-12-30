@@ -44,3 +44,26 @@ export function natsukiSubtitles(payload) {
         .filter(s => s && s.url && s.language)
         .map(s => ({ url: s.url, language: s.language, lang: s.langCode || '' }));
 }
+
+// Server 5 source: cdn.hls.lol's content record for a title → an HLS master URL.
+export function cdnContentUrl(tmdbId, season, episode) {
+    return season && episode
+        ? `https://cdn.hls.lol/content/tv/${tmdbId}/${season}/${episode}`
+        : `https://cdn.hls.lol/content/movie/${tmdbId}`;
+}
+
+// The HLS master URL from a content record, or null if the record isn't a playable HLS stream.
+export function cdnStreamUrl(record) {
+    const u = record?.url;
+    return record?.found === true && record.type === 'hls' && typeof u === 'string' && /^https:\/\//.test(u) ? u : null;
+}
+
+// The stream CDN refuses requests without a vidora.ac referer.
+export function needsVidoraHeaders(url) {
+    try {
+        const host = new URL(url).hostname;
+        return host === 'totallyacdn.fun' || host.endsWith('.totallyacdn.fun');
+    } catch {
+        return false;
+    }
+}
