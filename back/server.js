@@ -34,7 +34,8 @@ import { cleanLyricsQuery, pickLyrics } from './lib/lyrics.js';
 import { mapMusicSongs, mapVideos } from './lib/ytSearch.js';
 import { ytDlpAssetName, classifyYtError, YT_ERROR_ADVICE } from './lib/ytHealth.js';
 import { filterAnalytics } from './lib/adminAnalytics.js';
-import { lookmovieSlugGuesses, parseLookmovieSearch, pickLookmovieResult, extractLookmovieId, parseLookmovieLink } from './lib/lookmovie.js';
+import { extractLookmovieId, parseLookmovieLink } from './lib/lookmovie.js';
+import { lmscriptSlugGuesses, lmscriptEpisodeId, pickLmscriptStream } from './lib/lmscript.js';
 import { cleanEpisode, cleanSeason } from './lib/text.js';
 import { videoCacheKey, videoFileName, isExpiredVideo } from './lib/video.js';
 import { parseAvatarDataUrl, avatarFileName, sniffImageType } from './lib/avatar.js';
@@ -2650,32 +2651,49 @@ const lookmovieHeaders = {
     'Referer': 'https://www.lookmovie2.to/',
 };
 
-// In-memory cache for LookMovie internal IDs (keyed by TMDB content ID e.g. "m123")
-const lmIdCache = new Map();
+// ── Server 1 (lmscript.xyz) ───────────────────────────────────────────────────
+// Titles are addressed by slug ("<imdb digits>-<title>-<year>"), guessed from
+// the TMDB title and year. The slug that works is kept (memory + Firebase).
+const LMSCRIPT_API = 'https://lmscript.xyz/v2';
+const lmscriptSlugCache = new Map(); // TMDB content id ("m123" / "t456") -> slug
 
-async function getOrFetchLookmovieId(contentId, imdbId, mediaType, title, year, dbg) {
-    // 1. In-memory hit
-    if (lmIdCache.has(contentId)) {
-        dbg.push(`LM ID cache hit (memory): ${lmIdCache.get(contentId)}`);
-        return lmIdCache.get(contentId);
+async function getCachedLmscriptSlug(contentId) {
+    if (lmscriptSlugCache.has(contentId)) return lmscriptSlugCache.get(contentId);
+    const snap = await admin.database().ref(`lmscriptSlugs/${contentId}`).once('value');
+    const slug = snap.exists() ? snap.val() : null;
+    if (slug) lmscriptSlugCache.set(contentId, slug);
+    return slug;
+}
+
+// JSON from the Server 1 API, or null (a miss is a 404).
+async function fetchLmscriptJson(url, dbg) {
+    dbg.push(`Fetching ${url}`);
+    try {
+        const res = await axios.get(url, { timeout: 10000 });
+        return res.data?.id ? res.data : null;
+    } catch (e) {
+        dbg.push(`HTTP ${e?.response?.status || e.message}`);
+        return null;
     }
+}
 
-    // 2. Firebase hit
-    const db = admin.database();
-    const snap = await db.ref(`lookmovie/${contentId}`).once('value');
-    if (snap.exists()) {
-        const lmId = snap.val();
-        dbg.push(`LM ID cache hit (Firebase): ${lmId}`);
-        lmIdCache.set(contentId, lmId);
-        return lmId;
+// The title's record (shows/view or movies/view) with the given expansions:
+// the cached slug first, then the guesses. Throws if no guess is a title.
+async function findLmscriptTitle(contentId, kind, imdbId, title, year, expand, dbg) {
+    const cached = await getCachedLmscriptSlug(contentId);
+    const guesses = lmscriptSlugGuesses(imdbId, slugify(title), year);
+    const slugs = cached ? [cached, ...guesses.filter(s => s !== cached)] : guesses;
+    for (const slug of slugs) {
+        const data = await fetchLmscriptJson(`${LMSCRIPT_API}/${kind}/view?slug=${encodeURIComponent(slug)}&expand=${expand}`, dbg);
+        if (!data) continue;
+        if (slug !== cached) {
+            lmscriptSlugCache.set(contentId, slug);
+            admin.database().ref(`lmscriptSlugs/${contentId}`).set(slug).catch(() => {});
+        }
+        dbg.push(`Server 1 slug: ${slug}`);
+        return data;
     }
-
-    // 3. Scrape and persist
-    dbg.push('LM ID not cached — scraping page...');
-    const { id: lmId } = await getLookmovieInternalId(imdbId, mediaType, title, year, dbg);
-    db.ref(`lookmovie/${contentId}`).set(lmId).catch(() => {});
-    lmIdCache.set(contentId, lmId);
-    return lmId;
+    throw new Error(`Could not find "${title}" (${year}) on Server 1`);
 }
 
 // Find the title's LookMovie page and read its internal id: the page slug is
@@ -2693,62 +2711,6 @@ async function fetchLookmovieId(contentPath, slug, dbg) {
         dbg.push(`HTTP ${e?.response?.status || e.message}`);
         return null;
     }
-}
-
-async function getLookmovieInternalId(imdbId, mediaType, title, year, dbg) {
-    const contentPath = mediaType === 'tv' ? 'shows' : 'movies';
-    const titleSlug = slugify(title);
-    for (const guess of lookmovieSlugGuesses(String(imdbId || '').replace('tt', ''), titleSlug, year)) {
-        const hit = await fetchLookmovieId(contentPath, guess, dbg);
-        if (hit) return hit;
-    }
-    const searchUrl = `https://www.lookmovie2.to/${contentPath}/search/?q=${encodeURIComponent(title)}`;
-    dbg.push(`Guesses missed; searching: ${searchUrl}`);
-    try {
-        const res = await axios.get(searchUrl, { headers: lookmovieHeaders, timeout: 20000 });
-        const results = parseLookmovieSearch(res.data, contentPath);
-        const picked = pickLookmovieResult(results, titleSlug, year);
-        dbg.push(`Search results: ${results.slice(0, 8).join(', ') || '(none)'} → picked ${picked || 'nothing'}`);
-        if (picked) {
-            const hit = await fetchLookmovieId(contentPath, picked, dbg);
-            if (hit) return hit;
-        }
-    } catch (e) {
-        dbg.push(`Search failed: ${e?.response?.status || e.message}`);
-    }
-    throw new Error(`Could not find "${title}" (${year}) on LookMovie`);
-}
-
-async function getLookmovieEpisodeId(showInternalId, season, episode, dbg) {
-    const url = `https://www.lookmovie2.to/api/v2/download/episode/list?id=${showInternalId}`;
-    dbg.push(`Fetching episode list: ${url}`);
-    const res = await axios.get(url, { headers: lookmovieHeaders, timeout: 10000 });
-    dbg.push(`Episode list HTTP ${res.status}, seasons available: ${Object.keys(res.data?.list || {}).join(', ')}`);
-    const epId = res.data?.list?.[String(season)]?.[String(episode)]?.id_episode;
-    if (!epId) {
-        dbg.push(`S${season}E${episode} not found. Season ${season} data: ${JSON.stringify(res.data?.list?.[String(season)])}`);
-        throw new Error(`S${season}E${episode} not found in LookMovie episode list`);
-    }
-    dbg.push(`Episode ID for S${season}E${episode}: ${epId}`);
-    return String(epId);
-}
-
-async function getLookmovieStreamUrl(internalId, mediaType, dbg) {
-    const endpoint = mediaType === 'tv' ? 'episode-access' : 'movie-access';
-    const param    = mediaType === 'tv' ? 'id_episode'    : 'id_movie';
-    const url = `https://www.lookmovie2.to/api/v1/security/${endpoint}?${param}=${internalId}&expires=9999999999`;
-
-    dbg.push(`Fetching stream access: ${url}`);
-    const res = await axios.get(url, { headers: lookmovieHeaders, timeout: 10000 });
-    dbg.push(`Stream access HTTP ${res.status}, success: ${res.data.success}, streams: ${JSON.stringify(res.data.streams)}`);
-    if (!res.data.success) throw new Error('LookMovie stream access denied');
-
-    const s = res.data.streams;
-    // Movies use keys with 'p' (1080p/720p/480p); TV episodes use plain numbers (1080/720/480)
-    const streamUrl = s['1080p'] || s['720p'] || s['480p'] || s['1080'] || s['720'] || s['480'];
-    if (!streamUrl) throw new Error('No stream URL in LookMovie response');
-
-    return { streamUrl, subtitles: res.data.subtitles || [] };
 }
 
 // HLS proxy — manifests are rewritten, segments are piped (never buffered)
@@ -2932,7 +2894,6 @@ app.post('/lookmovie/link', async (request, response) => {
         const db = admin.database();
         await db.ref(`lookmovie/${contentId}`).set(hit.id);
         await db.ref(`lookmovieLinks/${contentId}`).set({ url: link.url, id: hit.id, by: user, at: Date.now() });
-        lmIdCache.set(contentId, hit.id);
         const info = await GetInfo(contentId).catch(() => null);
         adminAlert('lookmovie', user, `${user} linked "${info?.title || info?.name || contentId}" to ${link.url}`).catch(() => {});
         response.json({ ok: true, id: hit.id });
@@ -2976,7 +2937,6 @@ app.post('/admin/lookmovie-links/remove', async (request, response) => {
     try {
         const db = admin.database();
         await Promise.all([db.ref(`lookmovieLinks/${contentId}`).remove(), db.ref(`lookmovie/${contentId}`).remove()]);
-        lmIdCache.delete(contentId);
         response.json({ ok: true });
     } catch (error) {
         logError(user, '/admin/lookmovie-links/remove', error).catch(() => {});
@@ -2984,9 +2944,9 @@ app.post('/admin/lookmovie-links/remove', async (request, response) => {
     }
 });
 
-// Resolve a playable LookMovie HLS stream (+ subtitles + a human title) for a
-// given content id / season / episode. Shared by the streaming endpoint and
-// the download endpoint.
+// Resolve a playable Server 1 HLS stream (+ subtitles + a human title) for a
+// content id / season / episode. Shared by the streaming endpoint and the
+// download endpoint.
 async function resolveLookmovieStream(id, season, episode, dbg) {
     const mediaType = id.startsWith('t') ? 'tv' : 'movie';
     const tmdbId    = id.slice(1);
@@ -3000,16 +2960,21 @@ async function resolveLookmovieStream(id, season, episode, dbg) {
     dbg.push(`IMDB ID: ${imdbId}`);
     if (!imdbId) throw new Error('No IMDB ID found for this title');
 
-    const lmId = await getOrFetchLookmovieId(id, imdbId, mediaType, title, year, dbg);
-    dbg.push(`LookMovie internal ID: ${lmId}`);
-
-    let targetId = lmId;
+    let item;
     if (mediaType === 'tv') {
-        targetId = await getLookmovieEpisodeId(lmId, season || 1, episode || 1, dbg);
+        const show = await findLmscriptTitle(id, 'shows', imdbId, title, year, 'episodes', dbg);
+        const epId = lmscriptEpisodeId(show.episodes, season || 1, episode || 1);
+        if (!epId) throw new Error(`S${season || 1}E${episode || 1} not found on Server 1`);
+        dbg.push(`Episode ID for S${season || 1}E${episode || 1}: ${epId}`);
+        item = await fetchLmscriptJson(`${LMSCRIPT_API}/episodes/view?id=${epId}&expand=streams%2Cwatch-history%2Csubtitles`, dbg);
+        if (!item) throw new Error('Server 1 episode did not load');
+    } else {
+        item = await findLmscriptTitle(id, 'movies', imdbId, title, year, 'streams,subtitles,watch-history', dbg);
     }
 
-    const { streamUrl, subtitles } = await getLookmovieStreamUrl(targetId, mediaType, dbg);
-    return { streamUrl, subtitles, title, year, mediaType };
+    const streamUrl = pickLmscriptStream(item.streams);
+    if (!streamUrl) throw new Error('No stream URL on Server 1');
+    return { streamUrl, subtitles: item.subtitles || [], title, year, mediaType };
 }
 
 // Curated subtitle lists, keyed by subtitlesKey(), for iOS manifests
