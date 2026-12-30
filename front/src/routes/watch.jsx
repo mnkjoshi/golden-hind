@@ -17,7 +17,10 @@ const SERVERS = [
     { n: 2, desc: 'Embedded player (VidLink)' },
     { n: 3, desc: 'Embedded player (VidSrc)' },
     { n: 4, desc: 'Embedded player (Vidora)' },
+    { n: 5, desc: 'Built-in player - MP4 qualities, subtitles' },
 ];
+// Servers that play in our own <video> player (Server 1 HLS, Server 5 MP4).
+const isBuiltIn = n => parseInt(n) === 1 || parseInt(n) === 5;
 
 // "4" used to mean LookMovie (now Server 1). Clear choices saved back then,
 // once, so those titles don't open on Vidora instead.
@@ -124,12 +127,10 @@ function LocalWatch() {
     const [progressReady, setProgressReady] = useState(id.slice(0, 1) !== 't');
 
     const [lmUrl, setLmUrl] = useState(null);
+    const [lmSources, setLmSources] = useState(null); // Server 5: [{ quality, url }], best first
     const [lmSubtitles, setLmSubtitles] = useState([]);
     const [lmLoading, setLmLoading] = useState(false);
     const [lmError, setLmError] = useState(null);
-    // "Found it yourself?" — a LookMovie page link pasted after Server 1 fails.
-    const [lmLink, setLmLink] = useState('');
-    const [lmLinkStatus, setLmLinkStatus] = useState('');   // '', 'saving', or an error message
     const [skipFlash, setSkipFlash] = useState(null); // 'forward' | 'back' | null
     const [controlsVisible, setControlsVisible] = useState(true);
     // When Plyr enters desktop fullscreen it fullscreens its own .plyr element,
@@ -917,22 +918,24 @@ function LocalWatch() {
     // progressReady is false for TV shows until progress_retrieve returns so we
     // don't fire with the default season=1/episode=1 before saved progress loads.
     useEffect(() => {
-        if (parseInt(provider) !== 1) return;
+        if (!isBuiltIn(provider)) return;
         if (!progressReady) return;
         const manual = manualServerPickRef.current;
         manualServerPickRef.current = false;
         // If we warmed this exact episode's stream while the previous one
         // played, use it directly and skip the network round-trip.
         const epKey = `${parseInt(season)}_${parseInt(episode)}`;
-        if (type === 'tv' && prefetchRef.current.key === epKey && prefetchRef.current.url) {
+        if (parseInt(provider) === 1 && type === 'tv' && prefetchRef.current.key === epKey && prefetchRef.current.url) {
             setLmSubtitles(prefetchRef.current.subtitles || []);
             setLmError(null);
             setLmLoading(false);
+            setLmSources(null);
             setLmUrl(prefetchRef.current.url);
             prefetchRef.current = { key: null, url: null, subtitles: null };
             return;
         }
         setLmUrl(null);
+        setLmSources(null);
         setLmError(null);
         setLmLoading(true);
         // Set once the server or episode changes: a late answer is ignored.
@@ -940,8 +943,9 @@ function LocalWatch() {
         const fail = () => {
             if (stale) return;
             setLmFailedFor(epKey);
-            if (manual) {
-                setLmError("Server 1 couldn't load this one. Try another server.");
+            // A manual pick, or Server 5 (no fallback), shows the error with alternatives.
+            if (manual || parseInt(provider) === 5) {
+                setLmError(`Server ${parseInt(provider)} couldn't load this one. Try another server.`);
                 return;
             }
             setProvider(3);
@@ -950,7 +954,7 @@ function LocalWatch() {
         };
         axios({
             method: 'post',
-            url: 'https://ghb.mnkjoshi.ca/server/lookmovie',
+            url: parseInt(provider) === 5 ? 'https://ghb.mnkjoshi.ca/server/mbox' : 'https://ghb.mnkjoshi.ca/server/lookmovie',
             data: { user, token, id, season, episode, subLang: preferredSubtitleLang() }
         }).then(r => {
             if (stale) return;
@@ -959,7 +963,12 @@ function LocalWatch() {
                 setLmFailedFor(k => (k === epKey ? null : k));
                 const subs = r.data.subtitles || [];
                 setLmSubtitles(subs);
-                setLmUrl(lookmovieStreamUrl(r.data.url, subs, r.data.subsKey));
+                if (parseInt(provider) === 5) {
+                    setLmSources(r.data.sources || []);
+                    setLmUrl(r.data.url);
+                } else {
+                    setLmUrl(lookmovieStreamUrl(r.data.url, subs, r.data.subsKey));
+                }
             } else {
                 fail();
             }
@@ -973,7 +982,7 @@ function LocalWatch() {
     // it. As a safety net we also seek here if the player is already up and
     // still near the start. Skipped in a watch party (party state is authority).
     useEffect(() => {
-        if (parseInt(provider) !== 1 || !progressReady) return;
+        if (!isBuiltIn(provider) || !progressReady) return;
         resumePosRef.current = 0;
         if (partyRoomIdRef.current) return;
         const posKey = type === 'tv'
@@ -1476,7 +1485,18 @@ function LocalWatch() {
             });
         };
 
-        if (Hls.isSupported()) {
+        if (lmSources) {
+            // Server 5: plain MP4 qualities. Plyr's quality menu reads each source's size.
+            lmSources.forEach(src => {
+                const el = document.createElement('source');
+                el.setAttribute('src', src.url);
+                el.setAttribute('type', 'video/mp4');
+                el.setAttribute('size', String(parseInt(src.quality, 10)));
+                video.appendChild(el);
+            });
+            initPlyr();
+            video.play().catch(() => {});
+        } else if (Hls.isSupported()) {
             const hls = new Hls({ xhrSetup: xhr => { xhr.withCredentials = false; } });
             hlsRef.current = hls;
             hls.loadSource(lmUrl);
@@ -1717,37 +1737,13 @@ function LocalWatch() {
 
     const pickServer = (n) => {
         setServerMenu(null);
-        if (n === 1) {
+        if (isBuiltIn(n)) {
             manualServerPickRef.current = true;
-            // Already on Server 1 (e.g. after an error) → re-fetch.
-            if (parseInt(provider) === 1) setLmRetry(r => r + 1);
+            // Already on this server (e.g. after an error) → re-fetch.
+            if (parseInt(provider) === parseInt(n)) setLmRetry(r => r + 1);
         }
         if (parseInt(provider) !== n) setProvider(n);
         localStorage.setItem('provider' + vidID, n);
-    };
-
-    // Save a LookMovie page someone found themselves for this title, then retry.
-    const saveLmLink = async () => {
-        if (!lmLink.trim() || lmLinkStatus === 'saving') return;
-        setLmLinkStatus('saving');
-        try {
-            const r = await axios.post('https://ghb.mnkjoshi.ca/lookmovie/link', {
-                user: localStorage.getItem('user'), token: localStorage.getItem('token'), contentId: id, url: lmLink.trim(),
-            });
-            if (r.data?.ok) {
-                setLmLink('');
-                setLmLinkStatus('');
-                pickServer(1);
-                return;
-            }
-            setLmLinkStatus('Could not use that link.');
-        } catch (e) {
-            setLmLinkStatus(e?.response?.data?.error || 'Could not use that link.');
-        }
-    };
-    const lmSearchUrl = () => {
-        const name = type === 'tv' ? (seriesData?.name || seriesData?.title) : (data?.title || data?.name);
-        return `https://www.lookmovie2.to/${type === 'tv' ? 'shows' : 'movies'}/search/?q=${encodeURIComponent(name || '')}`;
     };
 
     const toggleServerMenu = () => {
@@ -1797,9 +1793,9 @@ function LocalWatch() {
         return () => clearInterval(upNextTimerRef.current);
     }, [upNextCounting, upNextInfo]);
 
-    // Keyboard shortcuts for provider 4
+    // Keyboard shortcuts for the built-in player
     useEffect(() => {
-        if (parseInt(provider) !== 1) return;
+        if (!isBuiltIn(provider)) return;
         const onKey = (e) => {
             const p = plyrRef.current;
             if (!p) return;
@@ -2386,7 +2382,7 @@ function LocalWatch() {
             <div className= "watch-holder" id= "watch-holder">
                 <div className= "watch-system">
                 <div className= "watch-player" ref={watchPlayerRef}>
-                    {parseInt(provider) === 1 ? (
+                    {isBuiltIn(provider) ? (
                         <>
                             {/* Container is always mounted so Plyr always has a live DOM node.
                                 Loading / error states are absolute overlays on top. */}
@@ -2398,37 +2394,16 @@ function LocalWatch() {
                             {lmLoading && (
                                 <div className="watch-lm-state" style={{position:'absolute',inset:0,zIndex:5}}>
                                     <div className="watch-lm-spinner"/>
-                                    <p>Fetching LookMovie stream…</p>
+                                    <p>Fetching stream…</p>
                                 </div>
                             )}
                             {lmError && !lmLoading && (
                                 <div className="watch-lm-state watch-lm-error" style={{position:'absolute',inset:0,zIndex:5}}>
                                     <p>⚠ {lmError}</p>
                                     <div className="watch-lm-error-actions">
-                                        <button onClick={() => pickServer(2)}>Try Server 2</button>
-                                        <button onClick={() => pickServer(3)}>Try Server 3</button>
-                                        <button onClick={() => pickServer(4)}>Try Server 4</button>
-                                        <button className="secondary" onClick={() => pickServer(1)}>Retry Server 1</button>
-                                    </div>
-                                    <div className="watch-lm-link">
-                                        <p className="watch-lm-link-hint">
-                                            Not finding it? <a href={lmSearchUrl()} target="_blank" rel="noopener noreferrer">Search LookMovie</a>, open the right page and paste its link here.
-                                        </p>
-                                        <div className="watch-lm-link-row">
-                                            <input
-                                                type="url"
-                                                inputMode="url"
-                                                placeholder="https://www.lookmovie2.to/…"
-                                                value={lmLink}
-                                                onChange={e => { setLmLink(e.target.value); if (lmLinkStatus && lmLinkStatus !== 'saving') setLmLinkStatus(''); }}
-                                                onKeyDown={e => { if (e.key === 'Enter') saveLmLink(); }}
-                                                aria-label="LookMovie page link"
-                                            />
-                                            <button onClick={saveLmLink} disabled={!lmLink.trim() || lmLinkStatus === 'saving'}>
-                                                {lmLinkStatus === 'saving' ? 'Checking…' : 'Use this'}
-                                            </button>
-                                        </div>
-                                        {lmLinkStatus && lmLinkStatus !== 'saving' && <p className="watch-lm-link-error">{lmLinkStatus}</p>}
+                                        {SERVERS.map(s => s.n === parseInt(provider)
+                                            ? <button key={s.n} className="secondary" onClick={() => pickServer(s.n)}>Retry Server {s.n}</button>
+                                            : <button key={s.n} onClick={() => pickServer(s.n)}>Try Server {s.n}</button>)}
                                     </div>
                                 </div>
                             )}
@@ -2682,7 +2657,7 @@ function LocalWatch() {
                             </>,
                             document.body
                         )}
-                        {parseInt(provider) === 1 && lmSubtitles.length > 0 && (
+                        {isBuiltIn(provider) && lmSubtitles.length > 0 && (
                             <div className="wbar-sub-offset">
                                 <span className="wbar-sub-offset-label">Subtitle Offset</span>
                                 <div className="wbar-sub-offset-controls">
