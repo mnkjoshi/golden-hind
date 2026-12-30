@@ -34,7 +34,6 @@ import { cleanLyricsQuery, pickLyrics } from './lib/lyrics.js';
 import { mapMusicSongs, mapVideos } from './lib/ytSearch.js';
 import { ytDlpAssetName, classifyYtError, YT_ERROR_ADVICE } from './lib/ytHealth.js';
 import { filterAnalytics } from './lib/adminAnalytics.js';
-import { extractLookmovieId, parseLookmovieLink } from './lib/lookmovie.js';
 import { lmscriptSlugGuesses, lmscriptEpisodeId, pickLmscriptStream } from './lib/lmscript.js';
 import { cleanEpisode, cleanSeason } from './lib/text.js';
 import { videoCacheKey, videoFileName, isExpiredVideo } from './lib/video.js';
@@ -2696,23 +2695,6 @@ async function findLmscriptTitle(contentId, kind, imdbId, title, year, expand, d
     throw new Error(`Could not find "${title}" (${year}) on Server 1`);
 }
 
-// Find the title's LookMovie page and read its internal id: the page slug is
-// sometimes "<imdb number>-<title>-<year>" and sometimes "<title>-<year>", so
-// try both, then LookMovie's own search.
-async function fetchLookmovieId(contentPath, slug, dbg) {
-    const url = `https://www.lookmovie2.to/${contentPath}/view/${slug}`;
-    dbg.push(`Fetching page: ${url}`);
-    try {
-        const res = await axios.get(url, { headers: lookmovieHeaders, timeout: 20000 });
-        const id = extractLookmovieId(res.data);
-        dbg.push(id ? `Found LookMovie id ${id}` : `HTTP ${res.status} but no id on the page`);
-        return id ? { id, url } : null;
-    } catch (e) {
-        dbg.push(`HTTP ${e?.response?.status || e.message}`);
-        return null;
-    }
-}
-
 // HLS proxy — manifests are rewritten, segments are piped (never buffered)
 app.get('/proxy/hls', async (req, res) => {
     const raw = req.query.url;
@@ -2872,75 +2854,6 @@ app.get('/proxy/hls-with-subs', async (req, res) => {
         res.send(rewritten.join('\n'));
     } catch (e) {
         if (!res.headersSent) res.status(502).send(e.message);
-    }
-});
-
-// Someone found the title on LookMovie themselves: check the page is a real
-// LookMovie page of the right kind, read its id, and use it for this title
-// from now on (for everyone; the admin gets a notice).
-app.post('/lookmovie/link', async (request, response) => {
-    const { user, token, contentId, url } = request.body;
-    if (!await Authenticate(user, token)) return response.status(202).send("UNV");
-    if (!/^[mt]\d{1,12}$/.test(String(contentId || ''))) return response.status(400).json({ error: 'Unknown title' });
-    const mediaType = contentId[0] === 't' ? 'tv' : 'movie';
-    const link = parseLookmovieLink(url, mediaType);
-    if (!link) {
-        return response.status(400).json({ error: `Paste a link to a LookMovie ${mediaType === 'tv' ? 'show' : 'movie'} page (lookmovie2.to/${mediaType === 'tv' ? 'shows' : 'movies'}/view/…).` });
-    }
-    const dbg = [];
-    const hit = await fetchLookmovieId(link.contentPath, link.slug, dbg);
-    if (!hit) return response.status(422).json({ error: "That page didn't load or isn't a LookMovie title page." });
-    try {
-        const db = admin.database();
-        await db.ref(`lookmovie/${contentId}`).set(hit.id);
-        await db.ref(`lookmovieLinks/${contentId}`).set({ url: link.url, id: hit.id, by: user, at: Date.now() });
-        const info = await GetInfo(contentId).catch(() => null);
-        adminAlert('lookmovie', user, `${user} linked "${info?.title || info?.name || contentId}" to ${link.url}`).catch(() => {});
-        response.json({ ok: true, id: hit.id });
-    } catch (error) {
-        logError(user, '/lookmovie/link', error).catch(() => {});
-        response.status(500).json({ error: 'Could not save the link' });
-    }
-});
-
-// Admin: every LookMovie page someone linked by hand, newest first, with who
-// added it. Removing one forgets the title's saved id too, so the next play
-// goes back to the automatic lookup.
-app.post('/admin/lookmovie-links', async (request, response) => {
-    const { user, token } = request.body;
-    if (!await AuthenticateAdmin(user, token)) return response.status(403).send("Forbidden");
-    try {
-        const links = (await admin.database().ref('lookmovieLinks').once('value')).val() || {};
-        const list = await Promise.all(Object.entries(links).map(async ([contentId, l]) => {
-            const info = await GetInfo(contentId).catch(() => null);
-            return {
-                contentId,
-                title: info?.title || info?.name || contentId,
-                year: String(info?.release_date || info?.first_air_date || '').slice(0, 4),
-                url: l?.url || '',
-                id: l?.id || '',
-                by: l?.by || 'unknown',
-                at: l?.at || 0,
-            };
-        }));
-        response.json({ links: list.sort((a, b) => b.at - a.at) });
-    } catch (error) {
-        logError(user, '/admin/lookmovie-links', error).catch(() => {});
-        response.status(500).json({ links: [] });
-    }
-});
-
-app.post('/admin/lookmovie-links/remove', async (request, response) => {
-    const { user, token, contentId } = request.body;
-    if (!await AuthenticateAdmin(user, token)) return response.status(403).send("Forbidden");
-    if (!/^[mt]\d{1,12}$/.test(String(contentId || ''))) return response.status(400).json({ error: 'Unknown title' });
-    try {
-        const db = admin.database();
-        await Promise.all([db.ref(`lookmovieLinks/${contentId}`).remove(), db.ref(`lookmovie/${contentId}`).remove()]);
-        response.json({ ok: true });
-    } catch (error) {
-        logError(user, '/admin/lookmovie-links/remove', error).catch(() => {});
-        response.status(500).json({ error: 'Could not remove the link' });
     }
 });
 
