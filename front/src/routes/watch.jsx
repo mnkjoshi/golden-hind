@@ -127,7 +127,6 @@ function LocalWatch() {
     const [progressReady, setProgressReady] = useState(id.slice(0, 1) !== 't');
 
     const [lmUrl, setLmUrl] = useState(null);
-    const [lmSources, setLmSources] = useState(null); // Server 5: [{ quality, url }], best first
     const [lmSubtitles, setLmSubtitles] = useState([]);
     const [lmLoading, setLmLoading] = useState(false);
     const [lmError, setLmError] = useState(null);
@@ -929,13 +928,11 @@ function LocalWatch() {
             setLmSubtitles(prefetchRef.current.subtitles || []);
             setLmError(null);
             setLmLoading(false);
-            setLmSources(null);
             setLmUrl(prefetchRef.current.url);
             prefetchRef.current = { key: null, url: null, subtitles: null };
             return;
         }
         setLmUrl(null);
-        setLmSources(null);
         setLmError(null);
         setLmLoading(true);
         // Set once the server or episode changes: a late answer is ignored.
@@ -954,7 +951,7 @@ function LocalWatch() {
         };
         axios({
             method: 'post',
-            url: parseInt(provider) === 5 ? 'https://ghb.mnkjoshi.ca/server/mbox' : 'https://ghb.mnkjoshi.ca/server/lookmovie',
+            url: parseInt(provider) === 5 ? 'https://ghb.mnkjoshi.ca/server/cdn' : 'https://ghb.mnkjoshi.ca/server/lookmovie',
             data: { user, token, id, season, episode, subLang: preferredSubtitleLang() }
         }).then(r => {
             if (stale) return;
@@ -963,12 +960,7 @@ function LocalWatch() {
                 setLmFailedFor(k => (k === epKey ? null : k));
                 const subs = r.data.subtitles || [];
                 setLmSubtitles(subs);
-                if (parseInt(provider) === 5) {
-                    setLmSources(r.data.sources || []);
-                    setLmUrl(r.data.url);
-                } else {
-                    setLmUrl(lookmovieStreamUrl(r.data.url, subs, r.data.subsKey));
-                }
+                setLmUrl(lookmovieStreamUrl(r.data.url, subs, r.data.subsKey));
             } else {
                 fail();
             }
@@ -1485,18 +1477,7 @@ function LocalWatch() {
             });
         };
 
-        if (lmSources) {
-            // Server 5: plain MP4 qualities. Plyr's quality menu reads each source's size.
-            lmSources.forEach(src => {
-                const el = document.createElement('source');
-                el.setAttribute('src', src.url);
-                el.setAttribute('type', 'video/mp4');
-                el.setAttribute('size', String(parseInt(src.quality, 10)));
-                video.appendChild(el);
-            });
-            initPlyr();
-            video.play().catch(() => {});
-        } else if (Hls.isSupported()) {
+        if (Hls.isSupported()) {
             const hls = new Hls({ xhrSetup: xhr => { xhr.withCredentials = false; } });
             hlsRef.current = hls;
             hls.loadSource(lmUrl);

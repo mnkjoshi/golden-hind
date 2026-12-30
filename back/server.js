@@ -35,7 +35,7 @@ import { mapMusicSongs, mapVideos } from './lib/ytSearch.js';
 import { ytDlpAssetName, classifyYtError, YT_ERROR_ADVICE } from './lib/ytHealth.js';
 import { filterAnalytics } from './lib/adminAnalytics.js';
 import { lmscriptSlugGuesses, lmscriptEpisodeId, pickLmscriptStream } from './lib/lmscript.js';
-import { mboxUrl, natsukiSubsUrl, mboxSources, natsukiSubtitles } from './lib/mbox.js';
+import { natsukiSubsUrl, natsukiSubtitles, cdnContentUrl, cdnStreamUrl, needsVidoraHeaders } from './lib/mbox.js';
 import { cleanEpisode, cleanSeason } from './lib/text.js';
 import { videoCacheKey, videoFileName, isExpiredVideo } from './lib/video.js';
 import { parseAvatarDataUrl, avatarFileName, sniffImageType } from './lib/avatar.js';
@@ -2696,6 +2696,12 @@ async function findLmscriptTitle(contentId, kind, imdbId, title, year, expand, d
     throw new Error(`Could not find "${title}" (${year}) on Server 1`);
 }
 
+// Headers the HLS proxy sends upstream: the stream CDN for Server 5 wants a
+// vidora.ac referer, everything else gets the lookmovie ones (Server 1).
+const streamHeaders = (url) => needsVidoraHeaders(url)
+    ? vidoraHeaders
+    : { 'Referer': 'https://www.lookmovie2.to/', 'User-Agent': lookmovieHeaders['User-Agent'] };
+
 // HLS proxy — manifests are rewritten, segments are piped (never buffered)
 app.get('/proxy/hls', async (req, res) => {
     const raw = req.query.url;
@@ -2711,7 +2717,7 @@ app.get('/proxy/hls', async (req, res) => {
         if (isManifest) {
             // Fetch manifest as text, rewrite segment lines/URI attributes, return immediately
             const upstream = await axios.get(url, {
-                headers: { 'Referer': 'https://www.lookmovie2.to/', 'User-Agent': lookmovieHeaders['User-Agent'] },
+                headers: streamHeaders(url),
                 responseType: 'text',
                 timeout: 15000,
             });
@@ -2723,8 +2729,7 @@ app.get('/proxy/hls', async (req, res) => {
         // Segment — pipe directly, never buffer in memory
         const upstream = await axios.get(url, {
             headers: {
-                'Referer': 'https://www.lookmovie2.to/',
-                'User-Agent': lookmovieHeaders['User-Agent'],
+                ...streamHeaders(url),
                 ...(req.headers.range ? { 'Range': req.headers.range } : {}),
             },
             responseType: 'stream',
@@ -2814,7 +2819,7 @@ app.get('/proxy/hls-with-subs', async (req, res) => {
 
     try {
         const upstream = await axios.get(url, {
-            headers: { 'Referer': 'https://www.lookmovie2.to/', 'User-Agent': lookmovieHeaders['User-Agent'] },
+            headers: streamHeaders(url),
             responseType: 'text',
             timeout: 15000,
         });
@@ -2906,9 +2911,9 @@ function rememberSubtitles(subs) {
     return key;
 }
 
-// Server 5: mbox streams as MP4 qualities for the built-in player, with subtitles
-// from natsuki. Both upstreams expect a vidora.ac origin, so they're called here
-// rather than from the browser.
+// Server 5: cdn.hls.lol's HLS stream for a title, played through the HLS proxy
+// like Server 1 (same response shape). Subtitles come from natsuki. Both expect a
+// vidora.ac origin, so they're called here rather than from the browser.
 const vidoraHeaders = {
     'User-Agent': lookmovieHeaders['User-Agent'],
     'Accept': '*/*',
@@ -2916,7 +2921,7 @@ const vidoraHeaders = {
     'Referer': 'https://vidora.ac/',
 };
 
-app.post('/server/mbox', async (request, response) => {
+app.post('/server/cdn', async (request, response) => {
     response.setHeader("Access-Control-Allow-Credentials", "true");
     response.setHeader("Access-Control-Allow-Headers", "Content-Type");
     const { user, token, id, season, episode, subLang } = request.body;
@@ -2929,18 +2934,20 @@ app.post('/server/mbox', async (request, response) => {
         if (!/^\d{1,12}$/.test(tmdbId)) throw new Error('Unknown title');
         const s = isTv ? (season || 1) : null;
         const e = isTv ? (episode || 1) : null;
-        const [mbox, subsPayload] = await Promise.all([
-            axios.get(mboxUrl(tmdbId, s, e), { headers: vidoraHeaders, timeout: 15000 }).then(r => r.data),
+        const [record, subsPayload] = await Promise.all([
+            axios.get(cdnContentUrl(tmdbId, s, e), { headers: vidoraHeaders, timeout: 15000 }).then(r => r.data),
             axios.get(natsukiSubsUrl(tmdbId, s, e), { headers: vidoraHeaders, timeout: 15000 })
                 .then(r => r.data)
                 .catch(err => { dbg.push(`Subtitles unavailable: ${err?.response?.status || err.message}`); return null; }),
         ]);
-        const sources = mboxSources(mbox?.tracks);
-        if (!sources.length) throw new Error('No stream from Server 5');
+        dbg.push(`Server 5 record: found=${record?.found}, type=${record?.type}`);
+        const streamUrl = cdnStreamUrl(record);
+        if (!streamUrl) throw new Error(record?.found === false ? 'Not on Server 5' : 'No stream from Server 5');
         const subtitles = curateSubtitles(natsukiSubtitles(subsPayload), subLang || 'en');
-        response.json({ success: true, url: sources[0].url, sources, subtitles, expiresAt: mbox.expiresAt, dbg });
+        const subsKey = subtitles.length ? rememberSubtitles(subtitles) : null;
+        response.json({ success: true, url: streamUrl, subtitles, subsKey, dbg });
     } catch (error) {
-        logError(user, '/server/mbox', error).catch(() => {});
+        logError(user, '/server/cdn', error).catch(() => {});
         dbg.push(`ERROR: ${error.message}`);
         response.status(200).json({ success: false, error: error.message, dbg });
     }
