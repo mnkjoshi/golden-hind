@@ -35,6 +35,7 @@ import { mapMusicSongs, mapVideos } from './lib/ytSearch.js';
 import { ytDlpAssetName, classifyYtError, YT_ERROR_ADVICE } from './lib/ytHealth.js';
 import { filterAnalytics } from './lib/adminAnalytics.js';
 import { lmscriptSlugGuesses, lmscriptEpisodeId, pickLmscriptStream } from './lib/lmscript.js';
+import { mboxUrl, natsukiSubsUrl, mboxSources, natsukiSubtitles } from './lib/mbox.js';
 import { cleanEpisode, cleanSeason } from './lib/text.js';
 import { videoCacheKey, videoFileName, isExpiredVideo } from './lib/video.js';
 import { parseAvatarDataUrl, avatarFileName, sniffImageType } from './lib/avatar.js';
@@ -2756,7 +2757,7 @@ app.get('/proxy/subtitle', async (req, res) => {
 
     try {
         const { data } = await axios.get(url, {
-            headers: { ...lookmovieHeaders, 'Accept': 'text/vtt, text/plain, */*' },
+            headers: { ...(url.startsWith('https://natsuki.hls.lol/') ? vidoraHeaders : lookmovieHeaders), 'Accept': 'text/vtt, text/plain, */*' },
             responseType: 'text',
             timeout: 15000,
         });
@@ -2904,6 +2905,46 @@ function rememberSubtitles(subs) {
     }
     return key;
 }
+
+// Server 5: mbox streams as MP4 qualities for the built-in player, with subtitles
+// from natsuki. Both upstreams expect a vidora.ac origin, so they're called here
+// rather than from the browser.
+const vidoraHeaders = {
+    'User-Agent': lookmovieHeaders['User-Agent'],
+    'Accept': '*/*',
+    'Origin': 'https://vidora.ac',
+    'Referer': 'https://vidora.ac/',
+};
+
+app.post('/server/mbox', async (request, response) => {
+    response.setHeader("Access-Control-Allow-Credentials", "true");
+    response.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    const { user, token, id, season, episode, subLang } = request.body;
+    if (!await Authenticate(user, token)) return response.status(202).send("UNV");
+
+    const dbg = [];
+    try {
+        const isTv = String(id || '').startsWith('t');
+        const tmdbId = String(id || '').slice(1);
+        if (!/^\d{1,12}$/.test(tmdbId)) throw new Error('Unknown title');
+        const s = isTv ? (season || 1) : null;
+        const e = isTv ? (episode || 1) : null;
+        const [mbox, subsPayload] = await Promise.all([
+            axios.get(mboxUrl(tmdbId, s, e), { headers: vidoraHeaders, timeout: 15000 }).then(r => r.data),
+            axios.get(natsukiSubsUrl(tmdbId, s, e), { headers: vidoraHeaders, timeout: 15000 })
+                .then(r => r.data)
+                .catch(err => { dbg.push(`Subtitles unavailable: ${err?.response?.status || err.message}`); return null; }),
+        ]);
+        const sources = mboxSources(mbox?.tracks);
+        if (!sources.length) throw new Error('No stream from Server 5');
+        const subtitles = curateSubtitles(natsukiSubtitles(subsPayload), subLang || 'en');
+        response.json({ success: true, url: sources[0].url, sources, subtitles, expiresAt: mbox.expiresAt, dbg });
+    } catch (error) {
+        logError(user, '/server/mbox', error).catch(() => {});
+        dbg.push(`ERROR: ${error.message}`);
+        response.status(200).json({ success: false, error: error.message, dbg });
+    }
+});
 
 app.post('/server/lookmovie', async (request, response) => {
     response.setHeader("Access-Control-Allow-Credentials", "true");
