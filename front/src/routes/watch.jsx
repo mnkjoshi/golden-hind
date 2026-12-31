@@ -119,17 +119,18 @@ function LocalWatch() {
     const [autoNext, setAutoNext] = useState(0);
     const [autoPlay, setAutoPlay] = useState(0);
 
-    // Start on the server saved for this title, so Server 1 isn't looked up
-    // (and its failure doesn't override the choice) when another was picked.
+    // Start on the server saved for this title, so the primary (Server 2)
+    // isn't looked up (and its failure doesn't override the choice) when
+    // another was picked.
     const [provider, setProvider] = useState(() => {
         const saved = parseInt(localStorage.getItem('provider' + vidID));
-        return SERVERS.some(s => s.n === saved) ? saved : 1;
+        return SERVERS.some(s => s.n === saved) ? saved : 2;
     });
-    // Server picker. Server 1 auto-falls back to 4 when it can't load, but a
-    // MANUAL pick of Server 1 never bounces — it shows the error with
+    // Server picker. The built-in servers auto-fall back to 4 when they can't
+    // load, but a MANUAL pick never bounces — it shows the error with
     // one-tap alternatives instead (otherwise the fallback fights the user).
     const [serverMenu, setServerMenu] = useState(null); // { top, right } while open
-    const [lmFailedFor, setLmFailedFor] = useState(null); // "<season>_<episode>" Server 1 failed on
+    const [lmFailedFor, setLmFailedFor] = useState(null); // "<season>_<episode>" a built-in server failed on
     const [lmRetry, setLmRetry] = useState(0);
     const manualServerPickRef = useRef(false);
     const serverBtnRef = useRef(null);
@@ -965,14 +966,15 @@ function LocalWatch() {
         const fail = () => {
             if (stale) return;
             setLmFailedFor(epKey);
-            // A manual pick, or Server 2 (no fallback), shows the error with alternatives.
-            if (manual || parseInt(provider) === 2) {
+            // A manual pick shows the error with alternatives; the built-in
+            // servers bounce to VidSrc instead.
+            if (manual) {
                 setLmError(`Server ${parseInt(provider)} couldn't load this one. Try another server.`);
                 return;
             }
             setProvider(4);
             localStorage.setItem("provider" + vidID, 4);
-            showProviderToast('Server 1 unavailable - switched to Server 4');
+            showProviderToast(`Server ${parseInt(provider)} unavailable - switched to Server 4`);
         };
         axios({
             method: 'post',
@@ -2039,8 +2041,8 @@ function LocalWatch() {
             if (SERVERS.some(s => s.n === saved)) {
                 setProvider(saved)
             } else {
-                localStorage.setItem("provider" + vidID, 1)
-                setProvider(1)
+                localStorage.setItem("provider" + vidID, 2)
+                setProvider(2)
             }
         }
 
@@ -2667,7 +2669,7 @@ function LocalWatch() {
                                 <div className="server-menu" role="menu" style={{ top: serverMenu.top, bottom: serverMenu.bottom, right: serverMenu.right }}>
                                     {SERVERS.map(s => {
                                         const active = parseInt(provider) === s.n;
-                                        const failed = s.n === 1 && lmFailedFor === `${parseInt(season)}_${parseInt(episode)}`;
+                                        const failed = isBuiltIn(s.n) && lmFailedFor === `${parseInt(season)}_${parseInt(episode)}`;
                                         return (
                                             <button
                                                 key={s.n}
