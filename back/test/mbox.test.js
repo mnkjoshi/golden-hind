@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { natsukiSubsUrl, natsukiSubtitles, cdnContentUrl, cdnStreamUrl, needsVidoraHeaders } from '../lib/mbox.js';
+import { natsukiSubsUrl, natsukiSubtitles, natsukiIsWrongShow, cdnContentUrl, cdnStreamUrl, needsVidoraHeaders } from '../lib/mbox.js';
 
 test('natsukiSubsUrl uses season= and episode= for episodes', () => {
     assert.equal(natsukiSubsUrl(786892), 'https://natsuki.hls.lol/subs?tmdbId=786892');
@@ -15,6 +15,21 @@ test('natsukiSubtitles maps tracks and drops ones without a url or language', ()
     ] });
     assert.deepEqual(out, [{ url: 'https://natsuki.hls.lol/s/1.srt', language: 'English', lang: 'en' }]);
     assert.deepEqual(natsukiSubtitles({}), []);
+});
+
+test('natsukiIsWrongShow flags mismatched self-reported imdb ids only', () => {
+    // What natsuki actually returned for the 2026 Harry Potter series (tmdb
+    // 224377): the Wizards of Baking special's episode id.
+    const baking = { imdbId: 'tt33502285', title: 'Harry.Potter.Wizards.of.Baking.S01E01' };
+    assert.equal(natsukiIsWrongShow(baking, 'tt13918446'), true);
+    // A correct match: natsuki's id equals the episode's real one (BB pilot).
+    assert.equal(natsukiIsWrongShow({ imdbId: 'tt0959621' }, 'tt0959621'), false);
+    // Cannot verify → keep natsuki's tracks.
+    assert.equal(natsukiIsWrongShow(baking, null), false);
+    assert.equal(natsukiIsWrongShow(baking, undefined), false);
+    assert.equal(natsukiIsWrongShow({ imdbId: '' }, 'tt1'), false);
+    assert.equal(natsukiIsWrongShow(null, 'tt1'), false);
+    assert.equal(natsukiIsWrongShow({}, 'tt1'), false);
 });
 
 test('cdnContentUrl builds movie and episode content URLs', () => {
