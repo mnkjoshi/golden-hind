@@ -37,6 +37,9 @@ test('needsVidoraHeaders matches the stream CDN and its audio host', () => {
     assert.equal(needsVidoraHeaders('https://totallyacdn.fun/cdn/hls/1.m3u8'), true);
     assert.equal(needsVidoraHeaders('https://a.totallyacdn.fun/x'), true);
     assert.equal(needsVidoraHeaders('https://schooling.cfd/edge-1/a/seg_v720_1.ts'), true);
+    assert.equal(needsVidoraHeaders('https://totallyacdn.app/cdn/hls/1.m3u8'), true);
+    assert.equal(needsVidoraHeaders('https://a.totallyacdn.app/x'), true);
+    assert.equal(needsVidoraHeaders('https://evil-totallyacdn.app.example.com/x'), false);
     assert.equal(needsVidoraHeaders('https://evil-totallyacdn.fun.example.com/x'), false);
     assert.equal(needsVidoraHeaders('https://evil-schooling.cfd.example.com/x'), false);
     assert.equal(needsVidoraHeaders('https://srv310.aeroyce.cfd/x.m3u8'), false);

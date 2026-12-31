@@ -40,11 +40,16 @@ export function cdnStreamUrl(record) {
 }
 
 // The stream CDN (and the audio host some of its manifests reference) refuses
-// requests without a vidora.ac referer.
+// requests without a vidora.ac referer — without them the master URL answers
+// 200 with an HTML anti-bot page instead of a playlist.
+// shortcut: hosts rotate (totallyacdn.fun → totallyacdn.app); when a title
+// fails to play, check its master's host and add it here.
 export function needsVidoraHeaders(url) {
     try {
         const host = new URL(url).hostname;
-        return host === 'totallyacdn.fun' || host.endsWith('.totallyacdn.fun') || host === 'schooling.cfd';
+        return host === 'totallyacdn.fun' || host.endsWith('.totallyacdn.fun')
+            || host === 'totallyacdn.app' || host.endsWith('.totallyacdn.app')
+            || host === 'schooling.cfd';
     } catch {
         return false;
     }
