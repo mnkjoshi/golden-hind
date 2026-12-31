@@ -23,6 +23,16 @@ export function natsukiSubtitles(payload) {
         .map(s => ({ url: s.url, language: s.language, lang: s.langCode || '' }));
 }
 
+// natsuki's TV lookup is fuzzy release-name matching: "Harry Potter S01E01"
+// answered with the Wizards of Baking special, "Inception S01E01" with "100
+// Days to Indy". The payload names what it matched (an episode-level imdb
+// id); when that isn't the episode's real id, the tracks belong to another
+// program. A missing id on either side means "cannot verify" → keep.
+export function natsukiIsWrongShow(payload, expectedImdbId) {
+    if (!expectedImdbId || !payload?.imdbId) return false;
+    return String(payload.imdbId) !== String(expectedImdbId);
+}
+
 // Server 2 source: cdn.hls.lol's content record for a title → an HLS master URL.
 export function cdnContentUrl(tmdbId, season, episode) {
     return season && episode

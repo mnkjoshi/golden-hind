@@ -35,7 +35,7 @@ import { mapMusicSongs, mapVideos } from './lib/ytSearch.js';
 import { ytDlpAssetName, classifyYtError, YT_ERROR_ADVICE } from './lib/ytHealth.js';
 import { filterAnalytics } from './lib/adminAnalytics.js';
 import { lmscriptSlugGuesses, lmscriptEpisodeId, pickLmscriptStream } from './lib/lmscript.js';
-import { natsukiSubsUrl, natsukiSubtitles, cdnContentUrl, cdnStreamUrl, needsVidoraHeaders } from './lib/mbox.js';
+import { natsukiSubsUrl, natsukiSubtitles, natsukiIsWrongShow, cdnContentUrl, cdnStreamUrl, needsVidoraHeaders } from './lib/mbox.js';
 import { osSearchTracks, osSubtitleText } from './lib/opensubtitles.js';
 import { azHeaders } from './lib/vidora.js';
 import { introsUrl, parseIntros } from './lib/intros.js';
@@ -2646,6 +2646,21 @@ async function getIMDBId(tmdbId, mediaType) {
     return res.data.imdb_id || null; // e.g. "tt0317219"
 }
 
+// Episode-level IMDB id from TMDB — what natsuki's self-reported match is
+// verified against (natsuki returns episode ids for correct matches, e.g.
+// tt0959621 for the Breaking Bad pilot). Cached; null on any failure.
+const epImdbCache = new Map();
+async function tmdbEpisodeImdbId(tmdbId, season, episode) {
+    const key = `${tmdbId}-${season}-${episode}`;
+    if (epImdbCache.has(key)) return epImdbCache.get(key);
+    try {
+        const { data } = await axios.get(`https://api.themoviedb.org/3/tv/${tmdbId}/season/${season}/episode/${episode}?api_key=${process.env.TMDB_Credentials}`, { timeout: 10000 });
+        const id = data?.external_ids?.imdb_id || null;
+        if (id) epImdbCache.set(key, id);
+        return id;
+    } catch { return null; }
+}
+
 
 const lookmovieHeaders = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -2990,13 +3005,25 @@ app.post('/server/cdn', async (request, response) => {
         dbg.push(`Server 2 record: found=${record?.found}, type=${record?.type}, code=${record?.code ?? '-'}`);
         const streamUrl = cdnStreamUrl(record);
         if (!streamUrl) throw new Error(record?.found === false ? 'Not on Server 2' : 'No stream from Server 2');
-        // natsuki's tracks are timed to the vidora stream, so they stay the
-        // auto-pick; OpenSubtitles' are labeled so the wrong-show case is one
-        // menu tap away.
+        // natsuki first when it verifies (it fuzzy-matched its way to a
+        // baking special for the 2026 Harry Potter series); Server 1's
+        // per-episode tracks are the fallback for wrong or empty results.
+        // OpenSubtitles stays labeled and dormant without an API key.
+        let rawSubs = natsukiSubtitles(subsPayload);
+        if (isTv && rawSubs.length && natsukiIsWrongShow(subsPayload, await tmdbEpisodeImdbId(tmdbId, s, e))) {
+            dbg.push(`natsuki wrong program: ${subsPayload.imdbId} (${String(subsPayload.title || '').slice(0, 50)})`);
+            rawSubs = [];
+        }
+        if (!rawSubs.length) {
+            try {
+                rawSubs = (await resolveLookmovieStream(id, season, episode, [])).subtitles || [];
+                dbg.push(`Server 1 subtitles: ${rawSubs.length} tracks`);
+            } catch (e2) { dbg.push(`Server 1 subtitle fallback failed: ${e2.message}`); }
+        }
         const subtitles = [
-            ...curateSubtitles(natsukiSubtitles(subsPayload), subLang || 'en'),
+            ...curateSubtitles(rawSubs, subLang || 'en'),
             ...curateSubtitles(osSubs, subLang || 'en')
-                .map(s => ({ ...s, language: `${s.language} (OpenSubtitles)` })),
+                .map(t => ({ ...t, language: `${t.language} (OpenSubtitles)` })),
         ];
         const subsKey = subtitles.length ? rememberSubtitles(subtitles) : null;
         response.json({ success: true, url: streamUrl, subtitles, subsKey, intros: parseIntros(introsPayload), dbg });
