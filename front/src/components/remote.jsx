@@ -145,14 +145,14 @@ export default function RemoteControl({ label, hideButton } = {}) {
                     if (!cid) return;
                     if (cmd.season) localStorage.setItem('season' + cid, cmd.season);
                     if (cmd.episode) localStorage.setItem('episode' + cid, cmd.episode);
-                    // Force the built-in player (Server 1) — the iframe embeds
-                    // (3–5) can't be scripted. The per-title key may hold a
-                    // stale fallback from a previous local session.
-                    localStorage.setItem('provider' + cid.slice(1), 1);
+                    // Force the built-in player (Server 2, the primary) — the
+                    // iframe embeds (3–5) can't be scripted. The per-title key
+                    // may hold a stale fallback from a previous local session.
+                    localStorage.setItem('provider' + cid.slice(1), 2);
                     if (window.location.pathname === `/watch/${cid}`) {
                         // Already on the title — sync provider/episode + make sure
                         // it's playing.
-                        window.dispatchEvent(new CustomEvent('gh-remote', { detail: { type: 'provider', provider: 1 } }));
+                        window.dispatchEvent(new CustomEvent('gh-remote', { detail: { type: 'provider', provider: 2 } }));
                         if (cmd.season && cmd.episode) {
                             window.dispatchEvent(new CustomEvent('gh-remote', { detail: { type: 'episode', season: cmd.season, episode: cmd.episode } }));
                         }

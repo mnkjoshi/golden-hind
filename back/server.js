@@ -2898,6 +2898,21 @@ async function resolveLookmovieStream(id, season, episode, dbg) {
     return { streamUrl, subtitles: item.subtitles || [], title, year, mediaType };
 }
 
+// Resolve a Server 2 (cdn.hls.lol) HLS stream + title for downloads. The
+// record URL is direct-to-CDN and AES-128 encrypted with disguised segments;
+// ffmpeg needs the vidora referer for the manifest, segments and key (see
+// lib/vidora.js).
+async function resolveCdnStream(id, season, episode) {
+    const isTv = id.startsWith('t');
+    const tmdbId = id.slice(1);
+    const contentUrl = cdnContentUrl(tmdbId, isTv ? (season || 1) : null, isTv ? (episode || 1) : null);
+    const az = await azHeaders(new URL(contentUrl).pathname);
+    const record = (await axios.get(contentUrl, { headers: { ...vidoraHeaders, ...az }, timeout: 15000 })).data;
+    const streamUrl = cdnStreamUrl(record);
+    if (!streamUrl) throw new Error(record?.found === false ? 'Not on Server 2' : 'No stream from Server 2');
+    return { streamUrl, title: record.title, mediaType: isTv ? 'tv' : 'movie' };
+}
+
 // Curated subtitle lists, keyed by subtitlesKey(), for iOS manifests
 // (/proxy/hls-with-subs?subsKey=) — the full list no longer fits in a URL.
 const SUBS_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
@@ -2995,7 +3010,8 @@ app.post('/server/lookmovie', async (request, response) => {
 // outlast the remux (nginx gives up after 300s of silence, and a feature film
 // can take longer than that):
 //   POST /download/video/prepare — starts (or reports on) a background remux of
-//        the LookMovie HLS stream into ~/video-cache/<key>.mp4. Idempotent:
+//        the stream into ~/video-cache/<key>.mp4 (server: 2 remuxes from
+//        cdn.hls.lol, else from lmscript). Idempotent:
 //        clients poll it until status is "ready".
 //   GET  /download/video/file    — the finished file, with Range support so a
 //        phone can resume. Query auth so it works as a plain link.
@@ -3028,47 +3044,115 @@ async function readPreparedVideo(key) {
 // segment as the whole length (the "250 MB but 2 seconds" bug). Writing a
 // seekable file lets +faststart lay down a correct moov with the real
 // duration. Written to disk, not /tmp (RAM-backed on this server).
-async function prepareVideo(key, id, season, episode) {
-    const { streamUrl, title, mediaType } = await resolveLookmovieStream(id, season, episode, []);
-    const fileName = videoFileName(title, mediaType, season, episode);
-    const { mp4, meta } = videoPaths(key);
-    const part = path.join(VIDEO_CACHE_DIR, `.${key}-${Date.now()}.part.mp4`);
-    console.log(`[download/video] ${key} → remuxing "${fileName}" (active=${activeVideoDownloads})`);
+// The cdn.hls.lol HLS disguises its fMP4 segments as .jpg/.png URLs, and
+// ffmpeg's HLS demuxer refuses segment extensions outside its allowlist, so
+// Server 2 downloads go through yt-dlp: it fetches and decrypts the fragments
+// itself and only hands ffmpeg local files to merge. yt-dlp's -f selector
+// silently drops the master's separate audio rendition when merging, so video
+// and audio are downloaded as two passes. 1080p cap; the 4K rendition runs
+// ~8GB per film.
+async function remuxViaYtDlp(streamUrl, part) {
+    const hdrArgs = ['--no-playlist', '--no-warnings', '-N', '4',
+        '--add-header', 'Referer: https://vidora.ac/',
+        '--add-header', 'Origin: https://vidora.ac',
+        '--user-agent', lookmovieHeaders['User-Agent']];
+    const run = (args) => new Promise((resolve, reject) => {
+        const proc = spawn(YT_DLP_BIN, args, { env: YT_ENV });
+        let stderrTail = '';
+        proc.stderr.on('data', d => { stderrTail = (stderrTail + d).slice(-2000); });
+        const timer = setTimeout(() => proc.kill('SIGKILL'), 60 * 60 * 1000);
+        proc.on('error', (e) => { clearTimeout(timer); reject(e); });
+        proc.on('close', (code) => {
+            clearTimeout(timer);
+            if (code === 0) return resolve();
+            reject(new Error(`yt-dlp exit ${code}: ${stderrTail.split('\n').slice(-2).join(' ')}`));
+        });
+    });
+    const video = `${part}.video.mp4`;
+    const audio = `${part}.audio.mp4`;
     try {
+        await run([...hdrArgs, '-f', 'bv*[height<=1080]/b[height<=1080]', '-o', video, streamUrl]);
+        // Titles that mux audio into the video segments have no separate
+        // rendition; the video file is then already complete.
+        const haveAudio = await run([...hdrArgs, '-f', 'ba', '-o', audio, streamUrl]).then(() => true, () => false);
+        if (!haveAudio) {
+            await fs.promises.rename(video, part);
+            return;
+        }
         await new Promise((resolve, reject) => {
-            const ffmpeg = spawn('ffmpeg', [
-                '-y',
-                '-headers', `Referer: https://www.lookmovie2.to/\r\nUser-Agent: ${lookmovieHeaders['User-Agent']}\r\n`,
-                '-fflags', '+genpts',
-                '-i', streamUrl,
-                '-c', 'copy',
-                '-bsf:a', 'aac_adtstoasc',
-                '-movflags', '+faststart',
-                '-f', 'mp4',
-                part,
-            ]);
+            const ffmpeg = spawn('ffmpeg', ['-y', '-i', video, '-i', audio, '-c', 'copy', '-movflags', '+faststart', part]);
             let stderrTail = '';
             ffmpeg.stderr.on('data', d => { stderrTail = (stderrTail + d).slice(-2000); });
-            const timer = setTimeout(() => ffmpeg.kill('SIGKILL'), 60 * 60 * 1000);
+            const timer = setTimeout(() => ffmpeg.kill('SIGKILL'), 10 * 60 * 1000);
             ffmpeg.on('error', (e) => { clearTimeout(timer); reject(e); });
             ffmpeg.on('close', async (code) => {
                 clearTimeout(timer);
                 const size = await fs.promises.stat(part).then(s => s.size).catch(() => 0);
                 if (code === 0 && size > 0) return resolve();
-                reject(new Error(`ffmpeg exit ${code}: ${stderrTail.split('\n').slice(-2).join(' ')}`));
+                reject(new Error(`merge ffmpeg exit ${code}: ${stderrTail.split('\n').slice(-2).join(' ')}`));
             });
         });
+    } finally {
+        await fs.promises.unlink(video).catch(() => {});
+        await fs.promises.unlink(audio).catch(() => {});
+    }
+}
+
+async function prepareVideo(key, id, season, episode, server) {
+    const fromCdn = parseInt(server) === 2;
+    const { streamUrl, title, mediaType } = fromCdn
+        ? await resolveCdnStream(id, season, episode)
+        : await resolveLookmovieStream(id, season, episode, []);
+    const fileName = videoFileName(title, mediaType, season, episode);
+    const { mp4, meta } = videoPaths(key);
+    const part = path.join(VIDEO_CACHE_DIR, `.${key}-${Date.now()}.part.mp4`);
+    console.log(`[download/video] ${key} → remuxing "${fileName}" (active=${activeVideoDownloads})`);
+    try {
+        if (fromCdn) {
+            await remuxViaYtDlp(streamUrl, part);
+        } else {
+            await new Promise((resolve, reject) => {
+                const ffmpeg = spawn('ffmpeg', [
+                    '-y',
+                    '-headers', `Referer: https://www.lookmovie2.to/\r\nUser-Agent: ${lookmovieHeaders['User-Agent']}\r\n`,
+                    '-fflags', '+genpts',
+                    '-i', streamUrl,
+                    '-c', 'copy',
+                    '-bsf:a', 'aac_adtstoasc',
+                    '-movflags', '+faststart',
+                    '-f', 'mp4',
+                    part,
+                ]);
+                let stderrTail = '';
+                ffmpeg.stderr.on('data', d => { stderrTail = (stderrTail + d).slice(-2000); });
+                const timer = setTimeout(() => ffmpeg.kill('SIGKILL'), 60 * 60 * 1000);
+                ffmpeg.on('error', (e) => { clearTimeout(timer); reject(e); });
+                ffmpeg.on('close', async (code) => {
+                    clearTimeout(timer);
+                    const size = await fs.promises.stat(part).then(s => s.size).catch(() => 0);
+                    if (code === 0 && size > 0) return resolve();
+                    reject(new Error(`ffmpeg exit ${code}: ${stderrTail.split('\n').slice(-2).join(' ')}`));
+                });
+            });
+        }
         await fs.promises.writeFile(meta, JSON.stringify({ fileName, title, mediaType }));
         await fs.promises.rename(part, mp4);
         console.log(`[download/video] ready "${fileName}"`);
     } finally {
         fs.unlink(part, () => {});
+        // A failed yt-dlp run leaves fragment sidecars next to the part file;
+        // they all share its ".<key>-<ts>" prefix.
+        fs.promises.readdir(VIDEO_CACHE_DIR)
+            .then(entries => entries
+                .filter(e => e.startsWith(`.${key}-`))
+                .forEach(e => fs.unlink(path.join(VIDEO_CACHE_DIR, e), () => {})))
+            .catch(() => {});
     }
 }
 
 // Returns { status: 'ready'|'preparing'|'busy'|'error', ... } and starts work
 // if needed.
-async function videoStatus(key, id, season, episode) {
+async function videoStatus(key, id, season, episode, server) {
     const ready = await readPreparedVideo(key);
     if (ready) return { status: 'ready', fileName: ready.fileName, size: ready.size };
     const job = videoJobs.get(key);
@@ -3076,7 +3160,7 @@ async function videoStatus(key, id, season, episode) {
     if (activeVideoDownloads >= MAX_VIDEO_DOWNLOADS) return { status: 'busy' };
     activeVideoDownloads++;
     const entry = { status: 'preparing' };
-    entry.promise = prepareVideo(key, id, season, episode)
+    entry.promise = prepareVideo(key, id, season, episode, server)
         .then(() => videoJobs.delete(key))
         .catch((e) => {
             console.error(`[download/video] ${key} failed:`, e.message);
@@ -3090,12 +3174,12 @@ async function videoStatus(key, id, season, episode) {
 }
 
 app.post('/download/video/prepare', async (request, response) => {
-    const { user, token, id, season, episode } = request.body;
+    const { user, token, id, season, episode, server } = request.body;
     if (!await Authenticate(user, token)) return response.status(401).json({ error: 'Unauthorized' });
-    const key = videoCacheKey(id, season, episode);
+    const key = videoCacheKey(id, season, episode, server);
     if (!key) return response.status(400).json({ error: 'Invalid title' });
     try {
-        response.json(await videoStatus(key, id, season, episode));
+        response.json(await videoStatus(key, id, season, episode, server));
     } catch (e) {
         logError(user, '/download/video/prepare', e).catch(() => {});
         response.status(500).json({ status: 'error', error: 'Could not prepare this video.' });
@@ -3103,9 +3187,9 @@ app.post('/download/video/prepare', async (request, response) => {
 });
 
 app.get('/download/video/file', async (request, response) => {
-    const { user, token, id, season, episode } = request.query;
+    const { user, token, id, season, episode, server } = request.query;
     if (!await Authenticate(user, token)) return response.status(401).send('Unauthorized');
-    const key = videoCacheKey(id, season, episode);
+    const key = videoCacheKey(id, season, episode, server);
     if (!key) return response.status(400).send('Invalid title');
     const ready = await readPreparedVideo(key);
     if (!ready) return response.status(404).send('Not prepared yet');
@@ -3116,18 +3200,18 @@ app.get('/download/video/file', async (request, response) => {
 });
 
 app.get('/download/video', async (request, response) => {
-    const { user, token, id, season, episode } = request.query;
+    const { user, token, id, season, episode, server } = request.query;
     if (!await Authenticate(user, token)) return response.status(401).send('Unauthorized');
-    const key = videoCacheKey(id, season, episode);
+    const key = videoCacheKey(id, season, episode, server);
     if (!key) return response.status(400).send('Missing id');
-    let st = await videoStatus(key, id, season, episode);
+    let st = await videoStatus(key, id, season, episode, server);
     if (st.status === 'busy') {
         response.setHeader('Retry-After', '30');
         return response.status(503).send('Server is preparing other downloads — please try again in a moment.');
     }
     if (st.status === 'preparing') {
         await videoJobs.get(key)?.promise;
-        st = await videoStatus(key, id, season, episode);
+        st = await videoStatus(key, id, season, episode, server);
     }
     const ready = await readPreparedVideo(key);
     if (!ready) return response.status(502).send(st.error || 'Could not prepare the video.');

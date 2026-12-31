@@ -182,7 +182,7 @@ function LocalWatch() {
     const providerToastTimerRef = useRef(null);
     const [subtitleDebugOverlay, setSubtitleDebugOverlay] = useState([]);
 
-    // Cast / AirPlay state — only relevant for provider 1 (HTML5 <video> w/ HLS)
+    // Cast / AirPlay state — only relevant for the built-in players (HTML5 <video> w/ HLS)
     const [castSupported, setCastSupported] = useState(false);
     const [castConnected, setCastConnected] = useState(false);
     // Cast SDK plumbing (Chromium browsers: Chrome/Brave/Edge). Safari uses
@@ -222,7 +222,7 @@ function LocalWatch() {
     const resumePosRef = useRef(0);
     // Warmed next-episode stream so advancing is near-instant.
     // Shape: { key: "season_episode", url, subtitles }.
-    const prefetchRef = useRef({ key: null, url: null, subtitles: null, intros: null });
+    const prefetchRef = useRef({ key: null, url: null, subtitles: null, intros: null, provider: null });
 
     // Watch party state.
     // The room id lives in the URL (?party=ABC123) so links are shareable.
@@ -947,13 +947,13 @@ function LocalWatch() {
         // If we warmed this exact episode's stream while the previous one
         // played, use it directly and skip the network round-trip.
         const epKey = `${parseInt(season)}_${parseInt(episode)}`;
-        if (parseInt(provider) === 1 && type === 'tv' && prefetchRef.current.key === epKey && prefetchRef.current.url) {
+        if (type === 'tv' && prefetchRef.current.provider === parseInt(provider) && prefetchRef.current.key === epKey && prefetchRef.current.url) {
             setLmSubtitles(prefetchRef.current.subtitles || []);
             setIntros(prefetchRef.current.intros || null);
             setLmError(null);
             setLmLoading(false);
             setLmUrl(prefetchRef.current.url);
-            prefetchRef.current = { key: null, url: null, subtitles: null, intros: null };
+            prefetchRef.current = { key: null, url: null, subtitles: null, intros: null, provider: null };
             return;
         }
         setLmUrl(null);
@@ -1081,9 +1081,9 @@ function LocalWatch() {
 
     // Warm the next episode's stream ~25s into the current one so advancing
     // (auto-next, up-next, or the next button) is near-instant. Only for the
-    // HLS provider and only when a next episode exists.
+    // built-in servers and only when a next episode exists.
     useEffect(() => {
-        if (parseInt(provider) !== 1 || !progressReady || type !== 'tv') return;
+        if (!isBuiltIn(provider) || !progressReady || type !== 'tv') return;
         if (!maxEp || !maxSe) return;
         const ep = parseInt(episode), se = parseInt(season);
         const hasNext = ep < parseInt(maxEp) || se < parseInt(maxSe);
@@ -1095,12 +1095,12 @@ function LocalWatch() {
         const u = localStorage.getItem('user'), t = localStorage.getItem('token');
         if (!u || !t) return;
         const timer = setTimeout(() => {
-            axios.post('https://ghb.mnkjoshi.ca/server/lookmovie', { user: u, token: t, id, season: nextSe, episode: nextEp, subLang: preferredSubtitleLang() })
+            axios.post(parseInt(provider) === 2 ? 'https://ghb.mnkjoshi.ca/server/cdn' : 'https://ghb.mnkjoshi.ca/server/lookmovie', { user: u, token: t, id, season: nextSe, episode: nextEp, subLang: preferredSubtitleLang() })
                 .then(r => {
                     if (r.data?.success && r.data.url) {
                         const subs = r.data.subtitles || [];
                         const url = lookmovieStreamUrl(r.data.url, subs, r.data.subsKey);
-                        prefetchRef.current = { key, url, subtitles: subs, intros: r.data.intros || null };
+                        prefetchRef.current = { key, url, subtitles: subs, intros: r.data.intros || null, provider: parseInt(provider) };
                     }
                 })
                 .catch(() => {});
@@ -1646,16 +1646,16 @@ function LocalWatch() {
     };
 
     // Download the current movie/episode as an MP4. The server remuxes the
-    // LookMovie HLS stream on the fly and returns it as an attachment, so we
-    // just point an anchor at the authenticated URL.
+    // current server's HLS stream on the fly and returns it as an attachment,
+    // so we just point an anchor at the authenticated URL.
     // Prepared on the server first (a long film can take minutes), then
     // downloaded as a normal file.
     const handleDownload = async () => {
         showProviderToast('Preparing download… this can take a few minutes.');
         try {
-            await waitUntilPrepared(id, season, episode);
+            await waitUntilPrepared(id, season, episode, parseInt(provider));
             const a = document.createElement('a');
-            a.href = videoFileUrl(id, season, episode);
+            a.href = videoFileUrl(id, season, episode, parseInt(provider));
             a.download = '';
             document.body.appendChild(a);
             a.click();
@@ -1676,7 +1676,7 @@ function LocalWatch() {
         try {
             const poster = seriesData?.poster_path || data?.poster_path;
             await saveVideo({
-                contentId: id, season, episode,
+                contentId: id, season, episode, server: parseInt(provider),
                 title: contentNameRef.current || data?.title || data?.name || 'Saved video',
                 poster: poster ? `https://image.tmdb.org/t/p/w342${poster}` : null,
             }, (p) => setOfflineSave(p));
@@ -2605,7 +2605,7 @@ function LocalWatch() {
                                 <span>{epWatched ? 'Watched' : 'Unwatched'}</span>
                             </button>
                         )}
-                        {parseInt(provider) === 1 && castSupported && (
+                        {isBuiltIn(provider) && castSupported && (
                             <button
                                 className={`wbar-btn${castConnected ? ' on' : ''}`}
                                 onClick={handleCast}
@@ -2617,7 +2617,7 @@ function LocalWatch() {
                                 <span>{castConnected ? 'Casting' : 'Cast'}</span>
                             </button>
                         )}
-                        {parseInt(provider) === 1 && lmUrl && (
+                        {isBuiltIn(provider) && lmUrl && (
                             <button className="wbar-btn" onClick={handleDownload} aria-label="Download this title">
                                 <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16">
                                     <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>
@@ -2625,7 +2625,7 @@ function LocalWatch() {
                                 <span>Download</span>
                             </button>
                         )}
-                        {parseInt(provider) === 1 && lmUrl && (
+                        {isBuiltIn(provider) && lmUrl && (
                             <button
                                 className={`wbar-btn${savedOffline ? ' on' : ''}`}
                                 onClick={handleSaveOffline}

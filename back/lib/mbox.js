@@ -1,5 +1,9 @@
 // Server 2 sources: cdn.hls.lol (content records) and natsuki.hls.lol (subtitles).
 // Pure, unit tested.
+//
+// stream.hls.lol's mbox used to serve direct MP4 qualities (the original
+// Server 5); it now answers every title and quality with the same 30-minute
+// 69kbps stub, so downloads remux the encrypted cdn.hls.lol HLS instead.
 
 // Subtitle query URL. Episodes use season= and episode=, not the seasonId/episodeId
 // the stream query uses.
