@@ -15,7 +15,6 @@
 // surface as "Server 2 down", never crash the request.
 import { createHmac, createDecipheriv, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import axios from 'axios';
 
 const CDN = 'https://cdn.hls.lol';
 const PLAYER_KEY = Buffer.from('6d32265dd74659afeaecf9772cac23138d1ef645ef0040e6a9c6d5b934e4df9f', 'hex');
@@ -73,10 +72,16 @@ export const azTag = (skeyHex, sid, path, ts, nonce) =>
     hmac(Buffer.from(skeyHex, 'hex'), `v2:${sid}:${path}:${ts}:${nonce}`).toString('hex');
 
 async function provision() {
+    // Native fetch, not axios: back/lib stays dependency-free so CI can run
+    // the tests with no install step.
     const post = async (path, body) => {
-        const r = await axios.post(CDN + path, body, { headers: HDRS, timeout: 15000, validateStatus: () => true });
-        if (r.status !== 200) throw new Error(`vidora${path} -> ${r.status} ${JSON.stringify(r.data).slice(0, 120)}`);
-        return r.data;
+        const r = await fetch(CDN + path, {
+            method: 'POST', headers: HDRS, body: JSON.stringify(body),
+            signal: AbortSignal.timeout(15000),
+        });
+        const data = await r.json().catch(() => null);
+        if (r.status !== 200) throw new Error(`vidora${path} -> ${r.status} ${JSON.stringify(data).slice(0, 120)}`);
+        return data;
     };
     const ch = await post('/content/athenaxo/challenge', { c: 'a' });
     const { nonce, ms } = await solvePoW(ch.seed, ch.diff, ch.mode);
