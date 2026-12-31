@@ -147,3 +147,12 @@ export function curateSubtitles(subs, preferred = 'en', { preferredMax = 3, othe
 export function subtitlesKey(subs) {
     return crypto.createHash('sha1').update(JSON.stringify(subs)).digest('hex').slice(0, 16);
 }
+
+// lmscript serves protocol-relative caption URLs ("//lmscript.xyz/...") and
+// everything downstream resolves non-absolute subtitle URLs against
+// lookmovie2.to, which mangles them into a dead host. Anchor them to https
+// once, here, so Server 1, the Server 2 fallback, cast and iOS all agree.
+export function absolutizeSubtitles(subs) {
+    return (Array.isArray(subs) ? subs : []).map(s =>
+        s && typeof s.url === 'string' && s.url.startsWith('//') ? { ...s, url: `https:${s.url}` } : s);
+}

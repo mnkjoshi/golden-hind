@@ -22,7 +22,7 @@ const execFileAsync = promisify(execFile);
 
 // Pure helpers extracted for unit testing (see back/lib + back/test).
 import { slugify, rewriteHlsManifest, hlsLanguageCode } from './lib/hls.js';
-import { normalizeToVtt, curateSubtitles, subtitlesKey } from './lib/subtitles.js';
+import { normalizeToVtt, curateSubtitles, subtitlesKey, absolutizeSubtitles } from './lib/subtitles.js';
 import { generateToken as GenerateToken, generatePartyCode } from './lib/codes.js';
 import { detectShowChanges, collectShowFollowers } from './lib/notifications.js';
 import { isValidDeviceId, sanitizeDeviceName, sanitizeCommand, sanitizeState, deviceSummary, collectStaleDevices } from './lib/remote.js';
@@ -2926,7 +2926,7 @@ async function resolveLookmovieStream(id, season, episode, dbg) {
 
     const streamUrl = pickLmscriptStream(item.streams);
     if (!streamUrl) throw new Error('No stream URL on Server 1');
-    return { streamUrl, subtitles: item.subtitles || [], title, year, mediaType };
+    return { streamUrl, subtitles: absolutizeSubtitles(item.subtitles), title, year, mediaType };
 }
 
 // Resolve a Server 2 (cdn.hls.lol) HLS stream + title for downloads. The

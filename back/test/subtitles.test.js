@@ -1,6 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeToVtt, subtitleLanguage, curateSubtitles, subtitlesKey } from '../lib/subtitles.js';
+import { normalizeToVtt, subtitleLanguage, curateSubtitles, subtitlesKey, absolutizeSubtitles } from '../lib/subtitles.js';
+
+test('absolutizeSubtitles anchors protocol-relative lmscript caption URLs', () => {
+    const out = absolutizeSubtitles([
+        { url: '//lmscript.xyz/captions/ab/ce/x.vtt', language: 'English' },
+        { url: 'https://natsuki.hls.lol/s/1.srt', language: 'English' },
+        { url: '/captions/rel.vtt', language: 'English' }, // lookmovie-relative stays
+        null,
+    ]);
+    assert.equal(out[0].url, 'https://lmscript.xyz/captions/ab/ce/x.vtt');
+    assert.equal(out[1].url, 'https://natsuki.hls.lol/s/1.srt');
+    assert.equal(out[2].url, '/captions/rel.vtt');
+    assert.equal(out[3], null);
+    assert.deepEqual(absolutizeSubtitles(null), []);
+});
 
 test('passes through WebVTT and always ends with a newline', () => {
     const vtt = 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello';
