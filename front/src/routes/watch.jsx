@@ -2170,8 +2170,10 @@ function LocalWatch() {
                 }).catch(() => {
                     setProgressReady(true); // unblock even if the request fails
                 });
+                // Browsers keep this state across reloads, which would undo every episode change since the click.
+                if (location.state !== null) window.history.replaceState(null, '');
                 setFirst(1)
-            } else {
+            } else if (progressReady) { // before that, season/episode are still the 1/1 defaults
                 axios({
                     method: 'post',
                     url: 'https://ghb.mnkjoshi.ca/progress_update',
