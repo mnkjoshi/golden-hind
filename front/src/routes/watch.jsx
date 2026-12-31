@@ -10,17 +10,15 @@ import Topbar from "../components/topbar"
 import { RemotePlayback, getRemoteTarget } from "../components/remote.jsx"
 import { saveVideo, isVideoSaved, videoKey, waitUntilPrepared, videoFileUrl } from "../player/offlineVideos.js"
 import UserAvatar from '../components/userAvatar.jsx';
-import { parsePlayback, resumeAt, isErrorClip, reportsPlayback } from '../utils/embed.js';
+import { parsePlayback, resumeAt, isErrorClip, reportsPlayback, isBuiltIn } from '../utils/embed.js';
 
 const SERVERS = [
     { n: 1, desc: 'Built-in player - subtitles, casting, downloads' },
-    { n: 2, desc: 'Embedded player (VidLink)' },
-    { n: 3, desc: 'Embedded player (VidSrc)' },
-    { n: 4, desc: 'Embedded player (Vidora)' },
-    { n: 5, desc: 'Built-in player - MP4 qualities, subtitles' },
+    { n: 2, desc: 'Built-in player - HLS up to 4K, subtitles' },
+    { n: 3, desc: 'Embedded player (VidLink)' },
+    { n: 4, desc: 'Embedded player (VidSrc)' },
+    { n: 5, desc: 'Embedded player (Vidora)' },
 ];
-// Servers that play in our own <video> player (Server 1 HLS, Server 5 MP4).
-const isBuiltIn = n => parseInt(n) === 1 || parseInt(n) === 5;
 
 // "4" used to mean LookMovie (now Server 1). Clear choices saved back then,
 // once, so those titles don't open on Vidora instead.
@@ -30,6 +28,21 @@ try {
             .filter(k => /^provider\d+$/.test(k) && localStorage.getItem(k) === '4')
             .forEach(k => localStorage.removeItem(k));
         localStorage.setItem('serverNumbersV2', '1');
+    }
+} catch { /* storage unavailable */ }
+
+// Servers were renumbered so both built-in players come first: saved 2/3/4/5
+// (VidLink/VidSrc/Vidora/HLS) shift to 3/4/5/2. Migrate once.
+try {
+    if (!localStorage.getItem('serverNumbersV3')) {
+        const remap = { 2: 3, 3: 4, 4: 5, 5: 2 };
+        Object.keys(localStorage)
+            .filter(k => /^provider\d+$/.test(k))
+            .forEach(k => {
+                const n = remap[parseInt(localStorage.getItem(k))];
+                if (n) localStorage.setItem(k, n);
+            });
+        localStorage.setItem('serverNumbersV3', '1');
     }
 } catch { /* storage unavailable */ }
 
@@ -112,7 +125,7 @@ function LocalWatch() {
         const saved = parseInt(localStorage.getItem('provider' + vidID));
         return SERVERS.some(s => s.n === saved) ? saved : 1;
     });
-    // Server picker. Server 1 auto-falls back to 3 when it can't load, but a
+    // Server picker. Server 1 auto-falls back to 4 when it can't load, but a
     // MANUAL pick of Server 1 never bounces — it shows the error with
     // one-tap alternatives instead (otherwise the fallback fights the user).
     const [serverMenu, setServerMenu] = useState(null); // { top, right } while open
@@ -130,6 +143,14 @@ function LocalWatch() {
     const [lmSubtitles, setLmSubtitles] = useState([]);
     const [lmLoading, setLmLoading] = useState(false);
     const [lmError, setLmError] = useState(null);
+    // Skip intro / credits (built-in players): the windows in seconds from the
+    // backend, which one the playhead is inside, and the auto-skip preference.
+    const [intros, setIntros] = useState(null);
+    const [skipWindow, setSkipWindow] = useState(null); // 'intro' | 'credits' | null
+    const [autoSkip, setAutoSkip] = useState(() => localStorage.getItem('autoSkipIntro') === '1');
+    // Live view for the Plyr timeupdate closure, which is set up once per stream.
+    const skipCfgRef = useRef({ intros: null, autoSkip: false });
+    useEffect(() => { skipCfgRef.current = { intros, autoSkip }; }, [intros, autoSkip]);
     const [skipFlash, setSkipFlash] = useState(null); // 'forward' | 'back' | null
     const [controlsVisible, setControlsVisible] = useState(true);
     // When Plyr enters desktop fullscreen it fullscreens its own .plyr element,
@@ -200,7 +221,7 @@ function LocalWatch() {
     const resumePosRef = useRef(0);
     // Warmed next-episode stream so advancing is near-instant.
     // Shape: { key: "season_episode", url, subtitles }.
-    const prefetchRef = useRef({ key: null, url: null, subtitles: null });
+    const prefetchRef = useRef({ key: null, url: null, subtitles: null, intros: null });
 
     // Watch party state.
     // The room id lives in the URL (?party=ABC123) so links are shareable.
@@ -549,8 +570,8 @@ function LocalWatch() {
     // ── Remote control (this device as the player) ──────────────────────────
     // Commands arrive over the topbar's player SSE engine (components/remote.jsx)
     // and are re-broadcast as `gh-remote` window events; apply them to Plyr.
-    // Only provider 4 (native HLS) is seekable from here — episode/play
-    // commands still work on the iframe providers via source changes.
+    // Only the built-in players (native HLS) are seekable from here — episode/
+    // play commands still work on the iframe providers via source changes.
     useEffect(() => {
         const onRemote = (ev) => {
             const cmd = ev.detail || {};
@@ -913,9 +934,10 @@ function LocalWatch() {
         document.head.appendChild(script);
     }, []);
 
-    // Fetch LookMovie stream when provider 4 is selected or episode changes.
-    // progressReady is false for TV shows until progress_retrieve returns so we
-    // don't fire with the default season=1/episode=1 before saved progress loads.
+    // Fetch the built-in stream when a built-in server is selected or the
+    // episode changes. progressReady is false for TV shows until
+    // progress_retrieve returns so we don't fire with the default
+    // season=1/episode=1 before saved progress loads.
     useEffect(() => {
         if (!isBuiltIn(provider)) return;
         if (!progressReady) return;
@@ -926,13 +948,16 @@ function LocalWatch() {
         const epKey = `${parseInt(season)}_${parseInt(episode)}`;
         if (parseInt(provider) === 1 && type === 'tv' && prefetchRef.current.key === epKey && prefetchRef.current.url) {
             setLmSubtitles(prefetchRef.current.subtitles || []);
+            setIntros(prefetchRef.current.intros || null);
             setLmError(null);
             setLmLoading(false);
             setLmUrl(prefetchRef.current.url);
-            prefetchRef.current = { key: null, url: null, subtitles: null };
+            prefetchRef.current = { key: null, url: null, subtitles: null, intros: null };
             return;
         }
         setLmUrl(null);
+        setIntros(null);
+        setSkipWindow(null);
         setLmError(null);
         setLmLoading(true);
         // Set once the server or episode changes: a late answer is ignored.
@@ -940,18 +965,18 @@ function LocalWatch() {
         const fail = () => {
             if (stale) return;
             setLmFailedFor(epKey);
-            // A manual pick, or Server 5 (no fallback), shows the error with alternatives.
-            if (manual || parseInt(provider) === 5) {
+            // A manual pick, or Server 2 (no fallback), shows the error with alternatives.
+            if (manual || parseInt(provider) === 2) {
                 setLmError(`Server ${parseInt(provider)} couldn't load this one. Try another server.`);
                 return;
             }
-            setProvider(3);
-            localStorage.setItem("provider" + vidID, 3);
-            showProviderToast('Server 1 unavailable - switched to Server 3');
+            setProvider(4);
+            localStorage.setItem("provider" + vidID, 4);
+            showProviderToast('Server 1 unavailable - switched to Server 4');
         };
         axios({
             method: 'post',
-            url: parseInt(provider) === 5 ? 'https://ghb.mnkjoshi.ca/server/cdn' : 'https://ghb.mnkjoshi.ca/server/lookmovie',
+            url: parseInt(provider) === 2 ? 'https://ghb.mnkjoshi.ca/server/cdn' : 'https://ghb.mnkjoshi.ca/server/lookmovie',
             data: { user, token, id, season, episode, subLang: preferredSubtitleLang() }
         }).then(r => {
             if (stale) return;
@@ -960,6 +985,7 @@ function LocalWatch() {
                 setLmFailedFor(k => (k === epKey ? null : k));
                 const subs = r.data.subtitles || [];
                 setLmSubtitles(subs);
+                setIntros(r.data.intros || null);
                 setLmUrl(lookmovieStreamUrl(r.data.url, subs, r.data.subsKey));
             } else {
                 fail();
@@ -1072,7 +1098,7 @@ function LocalWatch() {
                     if (r.data?.success && r.data.url) {
                         const subs = r.data.subtitles || [];
                         const url = lookmovieStreamUrl(r.data.url, subs, r.data.subsKey);
-                        prefetchRef.current = { key, url, subtitles: subs };
+                        prefetchRef.current = { key, url, subtitles: subs, intros: r.data.intros || null };
                     }
                 })
                 .catch(() => {});
@@ -1407,6 +1433,13 @@ function LocalWatch() {
             let lastServerSaved = 0;
             let upNextShown = false;
             player.on('timeupdate', () => {
+                // Intro/credits skip: track the active window, auto-skip when on.
+                const { intros: iv, autoSkip: as } = skipCfgRef.current;
+                const t = player.currentTime;
+                const inWin = (w) => w && w.start != null && t >= w.start && (w.end == null || t < w.end);
+                const active = inWin(iv?.intro) ? 'intro' : inWin(iv?.credits) ? 'credits' : null;
+                setSkipWindow(active);
+                if (active && as) skipToWindow(active);
                 const now = Date.now();
                 if (now - lastSaved > 5000 && player.currentTime > 5) {
                     lastSaved = now;
@@ -1457,7 +1490,7 @@ function LocalWatch() {
             player.on('volumechange', () => localStorage.setItem('playerVolume', player.volume));
             player.on('ratechange', () => localStorage.setItem('playerSpeed', player.speed));
 
-            // Auto-next for provider 4 — execute immediately on end (popup already showing from 95%)
+            // Auto-next for the built-in player — execute immediately on end (popup already showing from 95%)
             player.on('ended', () => {
                 resumePosRef.current = 0;
                 finishPosition(posKey, id, playbackStateRef.current.season, playbackStateRef.current.episode);
@@ -1716,6 +1749,20 @@ function LocalWatch() {
         providerToastTimerRef.current = setTimeout(() => setProviderToast(null), 4000);
     };
 
+    // Seek past an intro/credits window; a null end means "to the end".
+    const skipToWindow = (name) => {
+        const w = skipCfgRef.current.intros?.[name];
+        const p = plyrRef.current;
+        if (!w || !p) return;
+        const target = w.end != null ? w.end : (isFinite(p.duration) && p.duration > 0 ? p.duration - 0.25 : null);
+        if (target != null) p.currentTime = Math.max(p.currentTime, target);
+    };
+
+    const toggleAutoSkip = () => setAutoSkip(v => {
+        localStorage.setItem('autoSkipIntro', v ? '0' : '1');
+        return !v;
+    });
+
     const pickServer = (n) => {
         setServerMenu(null);
         if (isBuiltIn(n)) {
@@ -1884,7 +1931,7 @@ function LocalWatch() {
         return () => { window.open = originalOpen; };
     }, []);
 
-    // Auto-next for iframe providers (2–4) — show popup + start countdown on ended
+    // Auto-next for iframe providers (3–5) — show popup + start countdown on ended
     useEffect(() => {
         const handler = (event) => {
             if (event.data?.data?.event !== 'ended') return;
@@ -1947,19 +1994,19 @@ function LocalWatch() {
 
     let video = '';
     if (!(id == null)) {
-        if (provider == 2) {
+        if (provider == 3) {
             if (type == 'movie') {
                 video = `https://vidlink.pro/${type}/${vidID}/?primaryColor=3FA3FF&secondaryColor=6db8ff&autoplay=false&poster=true`
             } else {
                 video = `https://vidlink.pro/${type}/${vidID}/${season}/${episode}?primaryColor=3FA3FF&secondaryColor=6db8ff&autoplay=${autoPlay == 1 ? "true" : "false"}&poster=true${autoPlay == 1 ? "&startAt=0" : ""}`
             }
-        } else if (provider == 3) {
+        } else if (provider == 4) {
             if (type == 'movie') {
                 video = `https://vidsrc.me/embed/${type}?tmdb=${vidID}`
             } else {
                 video = `https://vidsrc.me/embed/${type}?tmdb=${vidID}&season=${season}&episode=${episode}&autoplay=${autoPlay}`
             }
-        } else if (provider == 4) {
+        } else if (provider == 5) {
             // Its own next-episode button stays off: it would change episode
             // without this page knowing.
             const look = 'primaryColor=3FA3FF&secondaryColor=6db8ff&poster=true' + (embedStart.at ? `&startAt=${embedStart.at}` : '');
@@ -2426,6 +2473,11 @@ function LocalWatch() {
                                                 </div>
                                             </div>
                                         )}
+                                        {skipWindow && !upNextInfo && (
+                                            <button className="intro-skip-btn" onClick={() => skipToWindow(skipWindow)}>
+                                                Skip {skipWindow === 'intro' ? 'Intro' : 'Credits'}
+                                            </button>
+                                        )}
                                     </>
                                 );
                                 // In fullscreen, portal into the fullscreen element so the
@@ -2637,6 +2689,19 @@ function LocalWatch() {
                                 </div>
                             </>,
                             document.body
+                        )}
+                        {isBuiltIn(provider) && (
+                            <button
+                                className={`wbar-btn${autoSkip ? ' on' : ''}`}
+                                onClick={toggleAutoSkip}
+                                aria-pressed={autoSkip}
+                                title="Automatically skip intros and credits"
+                            >
+                                <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16">
+                                    <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>
+                                </svg>
+                                <span>Auto-skip</span>
+                            </button>
                         )}
                         {isBuiltIn(provider) && lmSubtitles.length > 0 && (
                             <div className="wbar-sub-offset">

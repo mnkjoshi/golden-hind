@@ -23,6 +23,7 @@ import { createPortal } from 'react-dom';
 import axios from 'axios';
 import Topbar from './topbar';
 import { defaultDeviceName, formatRemoteState, formatClock, estimatePosition } from '../utils/remote.js';
+import { isBuiltIn } from '../utils/embed.js';
 
 const BASE_URL = 'https://ghb.mnkjoshi.ca';
 
@@ -144,10 +145,9 @@ export default function RemoteControl({ label, hideButton } = {}) {
                     if (!cid) return;
                     if (cmd.season) localStorage.setItem('season' + cid, cmd.season);
                     if (cmd.episode) localStorage.setItem('episode' + cid, cmd.episode);
-                    // Force the native player (server 1) — it's the only provider
-                    // whose playback the remote can drive; the iframe embeds (2/3)
-                    // can't be scripted. The per-title key may hold a stale
-                    // fallback from a previous local session.
+                    // Force the built-in player (Server 1) — the iframe embeds
+                    // (3–5) can't be scripted. The per-title key may hold a
+                    // stale fallback from a previous local session.
                     localStorage.setItem('provider' + cid.slice(1), 1);
                     if (window.location.pathname === `/watch/${cid}`) {
                         // Already on the title — sync provider/episode + make sure
@@ -774,10 +774,10 @@ export function RemotePlayback() {
                 </div>
                 <h1 className="remote-playback-title">{title || '…'}</h1>
                 {isTv && <div className="remote-playback-episode">Season {season} · Episode {episode}</div>}
-                {current && current.provider > 1 && (
+                {current && !isBuiltIn(current.provider) && (
                     <div className="remote-provider-note">
                         {target.name} is on an embedded server (Server {current.provider}) — only play,
-                        episode, and stop work there. Playback controls need Server 1.
+                        episode, and stop work there. Playback controls need a built-in server.
                     </div>
                 )}
 

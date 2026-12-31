@@ -970,8 +970,34 @@ p {
 .plyr--fullscreen-active .up-next-overlay,
 .plyr:fullscreen .lm-skip-overlay,
 .plyr:-webkit-full-screen .lm-skip-overlay,
-.plyr--fullscreen-active .lm-skip-overlay {
+.plyr--fullscreen-active .lm-skip-overlay,
+.plyr:fullscreen .intro-skip-btn,
+.plyr:-webkit-full-screen .intro-skip-btn,
+.plyr--fullscreen-active .intro-skip-btn {
     z-index: 2147483000;
+}
+
+/* ── Skip intro / credits button ── */
+.intro-skip-btn {
+    position: absolute;
+    bottom: 64px;
+    right: 20px;
+    background: rgba(12, 12, 12, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 8px;
+    color: #fff;
+    font-family: Viga, sans-serif;
+    font-size: 13px;
+    padding: 9px 18px;
+    cursor: pointer;
+    z-index: 30;
+    backdrop-filter: blur(10px);
+    animation: fade-in-up 0.25s ease;
+}
+
+.intro-skip-btn:hover {
+    background: rgba(63, 163, 255, 0.25);
+    border-color: rgba(63, 163, 255, 0.6);
 }
 
 .up-next-overlay {

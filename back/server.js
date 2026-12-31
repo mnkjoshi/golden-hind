@@ -36,6 +36,8 @@ import { ytDlpAssetName, classifyYtError, YT_ERROR_ADVICE } from './lib/ytHealth
 import { filterAnalytics } from './lib/adminAnalytics.js';
 import { lmscriptSlugGuesses, lmscriptEpisodeId, pickLmscriptStream } from './lib/lmscript.js';
 import { natsukiSubsUrl, natsukiSubtitles, cdnContentUrl, cdnStreamUrl, needsVidoraHeaders } from './lib/mbox.js';
+import { azHeaders } from './lib/vidora.js';
+import { introsUrl, parseIntros } from './lib/intros.js';
 import { cleanEpisode, cleanSeason } from './lib/text.js';
 import { videoCacheKey, videoFileName, isExpiredVideo } from './lib/video.js';
 import { parseAvatarDataUrl, avatarFileName, sniffImageType } from './lib/avatar.js';
@@ -2696,7 +2698,7 @@ async function findLmscriptTitle(contentId, kind, imdbId, title, year, expand, d
     throw new Error(`Could not find "${title}" (${year}) on Server 1`);
 }
 
-// Headers the HLS proxy sends upstream: the stream CDN for Server 5 wants a
+// Headers the HLS proxy sends upstream: the stream CDN for Server 2 wants a
 // vidora.ac referer, everything else gets the lookmovie ones (Server 1).
 const streamHeaders = (url) => needsVidoraHeaders(url)
     ? vidoraHeaders
@@ -2911,9 +2913,11 @@ function rememberSubtitles(subs) {
     return key;
 }
 
-// Server 5: cdn.hls.lol's HLS stream for a title, played through the HLS proxy
+// Server 2: cdn.hls.lol's HLS stream for a title, played through the HLS proxy
 // like Server 1 (same response shape). Subtitles come from natsuki. Both expect a
 // vidora.ac origin, so they're called here rather than from the browser.
+// cdn.hls.lol also signs content records with per-session X-Az-* headers
+// (lib/vidora.js); clients that don't pass its player validation get decoys.
 const vidoraHeaders = {
     'User-Agent': lookmovieHeaders['User-Agent'],
     'Accept': '*/*',
@@ -2934,18 +2938,24 @@ app.post('/server/cdn', async (request, response) => {
         if (!/^\d{1,12}$/.test(tmdbId)) throw new Error('Unknown title');
         const s = isTv ? (season || 1) : null;
         const e = isTv ? (episode || 1) : null;
-        const [record, subsPayload] = await Promise.all([
-            axios.get(cdnContentUrl(tmdbId, s, e), { headers: vidoraHeaders, timeout: 15000 }).then(r => r.data),
+        const contentUrl = cdnContentUrl(tmdbId, s, e);
+        const [record, subsPayload, introsPayload] = await Promise.all([
+            azHeaders(new URL(contentUrl).pathname)
+                .then(az => axios.get(contentUrl, { headers: { ...vidoraHeaders, ...az }, timeout: 15000 }))
+                .then(r => r.data),
             axios.get(natsukiSubsUrl(tmdbId, s, e), { headers: vidoraHeaders, timeout: 15000 })
                 .then(r => r.data)
                 .catch(err => { dbg.push(`Subtitles unavailable: ${err?.response?.status || err.message}`); return null; }),
+            axios.get(introsUrl(tmdbId, s, e), { timeout: 10000 })
+                .then(r => r.data)
+                .catch(() => null),
         ]);
-        dbg.push(`Server 5 record: found=${record?.found}, type=${record?.type}`);
+        dbg.push(`Server 2 record: found=${record?.found}, type=${record?.type}, code=${record?.code ?? '-'}`);
         const streamUrl = cdnStreamUrl(record);
-        if (!streamUrl) throw new Error(record?.found === false ? 'Not on Server 5' : 'No stream from Server 5');
+        if (!streamUrl) throw new Error(record?.found === false ? 'Not on Server 2' : 'No stream from Server 2');
         const subtitles = curateSubtitles(natsukiSubtitles(subsPayload), subLang || 'en');
         const subsKey = subtitles.length ? rememberSubtitles(subtitles) : null;
-        response.json({ success: true, url: streamUrl, subtitles, subsKey, dbg });
+        response.json({ success: true, url: streamUrl, subtitles, subsKey, intros: parseIntros(introsPayload), dbg });
     } catch (error) {
         logError(user, '/server/cdn', error).catch(() => {});
         dbg.push(`ERROR: ${error.message}`);
@@ -2961,12 +2971,19 @@ app.post('/server/lookmovie', async (request, response) => {
 
     const dbg = [];
     try {
-        const { streamUrl, subtitles: rawSubs } = await resolveLookmovieStream(id, season, episode, dbg);
+        const isTv = String(id || '').startsWith('t');
+        const tmdbId = String(id || '').slice(1);
+        const [{ streamUrl, subtitles: rawSubs }, introsPayload] = await Promise.all([
+            resolveLookmovieStream(id, season, episode, dbg),
+            axios.get(introsUrl(tmdbId, isTv ? (season || 1) : null, isTv ? (episode || 1) : null), { timeout: 10000 })
+                .then(r => r.data)
+                .catch(() => null),
+        ]);
         // Hundreds of unordered tracks → one per language (a few for the
         // viewer's), the viewer's language first, real codes, unique labels.
         const subtitles = curateSubtitles(rawSubs, subLang || 'en');
         const subsKey = subtitles.length ? rememberSubtitles(subtitles) : null;
-        response.json({ success: true, url: streamUrl, subtitles, subsKey, dbg });
+        response.json({ success: true, url: streamUrl, subtitles, subsKey, intros: parseIntros(introsPayload), dbg });
     } catch (error) {
         logError(user, '/server/lookmovie', error).catch(() => {});
         dbg.push(`ERROR: ${error.message}`);
