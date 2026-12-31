@@ -15,9 +15,9 @@ import { parsePlayback, resumeAt, isErrorClip, reportsPlayback, isBuiltIn } from
 const SERVERS = [
     { n: 1, desc: 'Built-in player - subtitles, casting, downloads' },
     { n: 2, desc: 'Built-in player - HLS up to 4K, subtitles' },
-    { n: 3, desc: 'Embedded player (VidLink)' },
-    { n: 4, desc: 'Embedded player (VidSrc)' },
-    { n: 5, desc: 'Embedded player (Vidora)' },
+    { n: 3, desc: 'Embedded Player (VidLink) - High Quality Sometimes Slow' },
+    { n: 4, desc: 'Embedded Player (VidSrc) - Lower Quality More Content' },
+    { n: 5, desc: 'Embedded Player (Vidora) - Highest Quality & Features' },
 ];
 
 // "4" used to mean LookMovie (now Server 1). Clear choices saved back then,
