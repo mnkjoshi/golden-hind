@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { parsePlayback, resumeAt, isErrorClip, reportsPlayback } from '../src/utils/embed.js';
+import { parsePlayback, resumeAt, isErrorClip, reportsPlayback, isBuiltIn } from '../src/utils/embed.js';
 
-const now = { provider: 4, tmdbId: '99', season: '2', episode: 3 };
+const now = { provider: 5, tmdbId: '99', season: '2', episode: 3 };
 const msg = (data, origin = 'https://vidora.ac') => ({ origin, data: { type: 'PLAYER_EVENT', data: { event: 'timeupdate', currentTime: 30, duration: 3000, tmdbId: 99, season: 2, episode: 3, ...data } } });
 
 describe('parsePlayback', () => {
@@ -9,7 +9,7 @@ describe('parsePlayback', () => {
         expect(parsePlayback(msg(), now)).toEqual({ event: 'timeupdate', time: 30, duration: 3000 });
     });
     it('accepts movies, which have no season or episode', () => {
-        expect(parsePlayback(msg({ season: undefined, episode: undefined }), { provider: 4, tmdbId: '99' })).not.toBeNull();
+        expect(parsePlayback(msg({ season: undefined, episode: undefined }), { provider: 5, tmdbId: '99' })).not.toBeNull();
     });
     it('ignores other sites, other servers and other message types', () => {
         expect(parsePlayback(msg({}, 'https://evil.example'), now)).toBeNull();
@@ -40,6 +40,13 @@ it('spots the error clip, not real videos or unknown lengths', () => {
     expect(isErrorClip(64.08)).toBe(true);
     expect(isErrorClip(420)).toBe(false);
     expect(isErrorClip(0)).toBe(false);
-    expect(reportsPlayback('4')).toBe(true);
-    expect(reportsPlayback(2)).toBe(false);
+    expect(reportsPlayback('5')).toBe(true);
+    expect(reportsPlayback(3)).toBe(false);
+});
+
+it('knows the built-in servers are 1 and 2', () => {
+    expect(isBuiltIn(1)).toBe(true);
+    expect(isBuiltIn('2')).toBe(true);
+    expect(isBuiltIn(3)).toBe(false);
+    expect(isBuiltIn('5')).toBe(false);
 });

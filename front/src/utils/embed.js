@@ -1,6 +1,9 @@
 // What the embedded players tell us through postMessage (pure, unit tested).
-// Only Vidora (server 4) is known to report playback in this shape.
-const ORIGINS = { 4: 'https://vidora.ac' };
+// Only Vidora (server 5) is known to report playback in this shape.
+const ORIGINS = { 5: 'https://vidora.ac' };
+
+// Servers that play in our own <video> player (built-in HLS), vs the iframes.
+export const isBuiltIn = (n) => parseInt(n) === 1 || parseInt(n) === 2;
 
 // Vidora's stream host plays a ~1 minute "error code" clip when a stream
 // won't load. No real title is this short.

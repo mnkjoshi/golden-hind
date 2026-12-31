@@ -21,21 +21,23 @@ function writeMeta(list) {
 export const isVideoSaved = (key) => listVideos().some(v => v.key === key);
 
 const auth = () => ({ user: localStorage.getItem('user'), token: localStorage.getItem('token') });
-const params = (contentId, season, episode) => {
+const params = (contentId, season, episode, server) => {
     const { user, token } = auth();
     const p = new URLSearchParams({ user, token, id: contentId });
     if (contentId[0] === 't') { p.set('season', season); p.set('episode', episode); }
+    if (parseInt(server) === 2) p.set('server', '2');
     return p;
 };
 
-// Ask the server to prepare the file, polling until it's ready.
-export async function waitUntilPrepared(contentId, season, episode, onProgress, signal) {
+// Ask the server to prepare the file, polling until it's ready. server 2
+// remuxes from the cdn.hls.lol streams; anything else from lmscript.
+export async function waitUntilPrepared(contentId, season, episode, server, onProgress, signal) {
     for (;;) {
         if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
         const { user, token } = auth();
         const res = await fetch(`${API}/download/video/prepare`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-            body: JSON.stringify({ user, token, id: contentId, season, episode }),
+            body: JSON.stringify({ user, token, id: contentId, season, episode, server: parseInt(server) === 2 ? 2 : 1 }),
         });
         const body = await res.json().catch(() => ({}));
         if (body.status === 'ready') return body;
@@ -45,15 +47,15 @@ export async function waitUntilPrepared(contentId, season, episode, onProgress, 
     }
 }
 
-export const videoFileUrl = (contentId, season, episode) => `${API}/download/video/file?${params(contentId, season, episode)}`;
+export const videoFileUrl = (contentId, season, episode, server) => `${API}/download/video/file?${params(contentId, season, episode, server)}`;
 
-export async function saveVideo({ contentId, season, episode, title, poster }, onProgress, signal) {
+export async function saveVideo({ contentId, season, episode, title, poster, server }, onProgress, signal) {
     if (typeof caches === 'undefined') throw new Error("This browser can't save videos offline.");
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
     const key = videoKey(contentId, season, episode);
 
-    const prepared = await waitUntilPrepared(contentId, season, episode, onProgress, signal);
-    const res = await fetch(videoFileUrl(contentId, season, episode), { signal });
+    const prepared = await waitUntilPrepared(contentId, season, episode, server, onProgress, signal);
+    const res = await fetch(videoFileUrl(contentId, season, episode, server), { signal });
     if (!res.ok || !res.body) throw new Error('Download failed');
     const total = Number(res.headers.get('content-length')) || prepared.size || 0;
     let loaded = 0;
