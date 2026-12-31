@@ -119,18 +119,18 @@ function LocalWatch() {
     const [autoNext, setAutoNext] = useState(0);
     const [autoPlay, setAutoPlay] = useState(0);
 
-    // Start on the server saved for this title, so the primary (Server 2)
+    // Start on the server saved for this title, so the primary (Server 1)
     // isn't looked up (and its failure doesn't override the choice) when
     // another was picked.
     const [provider, setProvider] = useState(() => {
         const saved = parseInt(localStorage.getItem('provider' + vidID));
-        return SERVERS.some(s => s.n === saved) ? saved : 2;
+        return SERVERS.some(s => s.n === saved) ? saved : 1;
     });
-    // Server picker. The built-in servers auto-fall back to 4 when they can't
+    // Server picker. Server 1 auto-falls back to 2, then 4, when they can't
     // load, but a MANUAL pick never bounces — it shows the error with
     // one-tap alternatives instead (otherwise the fallback fights the user).
     const [serverMenu, setServerMenu] = useState(null); // { top, right } while open
-    const [lmFailedFor, setLmFailedFor] = useState(null); // "<season>_<episode>" a built-in server failed on
+    const [lmFailedFor, setLmFailedFor] = useState({}); // built-in server -> "<season>_<episode>" it failed on
     const [lmRetry, setLmRetry] = useState(0);
     const manualServerPickRef = useRef(false);
     const serverBtnRef = useRef(null);
@@ -965,16 +965,17 @@ function LocalWatch() {
         let stale = false;
         const fail = () => {
             if (stale) return;
-            setLmFailedFor(epKey);
-            // A manual pick shows the error with alternatives; the built-in
-            // servers bounce to VidSrc instead.
+            setLmFailedFor(f => ({ ...f, [provider]: epKey }));
+            // A manual pick shows the error with alternatives; otherwise
+            // Server 1 falls back to 2, and 2 to 4 (VidSrc).
             if (manual) {
                 setLmError(`Server ${parseInt(provider)} couldn't load this one. Try another server.`);
                 return;
             }
-            setProvider(4);
-            localStorage.setItem("provider" + vidID, 4);
-            showProviderToast(`Server ${parseInt(provider)} unavailable - switched to Server 4`);
+            const next = parseInt(provider) === 1 ? 2 : 4;
+            setProvider(next);
+            localStorage.setItem("provider" + vidID, next);
+            showProviderToast(`Server ${parseInt(provider)} unavailable - switched to Server ${next}`);
         };
         axios({
             method: 'post',
@@ -984,7 +985,7 @@ function LocalWatch() {
             if (stale) return;
             // if (r.data.dbg) console.group('[LookMovie Debug]'), r.data.dbg.forEach(l => console.log(l)), console.groupEnd();
             if (r.data.success) {
-                setLmFailedFor(k => (k === epKey ? null : k));
+                setLmFailedFor(f => ({ ...f, [provider]: null }));
                 const subs = r.data.subtitles || [];
                 setLmSubtitles(subs);
                 setIntros(r.data.intros || null);
@@ -2041,8 +2042,8 @@ function LocalWatch() {
             if (SERVERS.some(s => s.n === saved)) {
                 setProvider(saved)
             } else {
-                localStorage.setItem("provider" + vidID, 2)
-                setProvider(2)
+                localStorage.setItem("provider" + vidID, 1)
+                setProvider(1)
             }
         }
 
@@ -2671,7 +2672,7 @@ function LocalWatch() {
                                 <div className="server-menu" role="menu" style={{ top: serverMenu.top, bottom: serverMenu.bottom, right: serverMenu.right }}>
                                     {SERVERS.map(s => {
                                         const active = parseInt(provider) === s.n;
-                                        const failed = isBuiltIn(s.n) && lmFailedFor === `${parseInt(season)}_${parseInt(episode)}`;
+                                        const failed = lmFailedFor[s.n] === `${parseInt(season)}_${parseInt(episode)}`;
                                         return (
                                             <button
                                                 key={s.n}

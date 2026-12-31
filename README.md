@@ -25,7 +25,7 @@
 - **Auto-next episode** — fires automatically on video end for provider 4; also handles postMessage from embed providers
 - **Continue Watching threshold** — only logs a title after 30 seconds of watch time
 - **HLS error recovery** — automatic `startLoad` on network errors, `recoverMediaError` on media errors
-- **Provider fallback toast** — silent notification when LookMovie is unavailable and playback switches to Server 1
+- **Provider fallback toast** — silent notification when a server is unavailable; playback falls back from Server 1 to 2, then 4
 - **10-second skip buttons** — back/forward overlays on the Plyr player, subtle by default, visible on hover
 - **Subtitle offset control** — fine-tune subtitle timing in real time
 - **Season/episode selector** — inline grid below the player
