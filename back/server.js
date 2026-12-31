@@ -36,6 +36,7 @@ import { ytDlpAssetName, classifyYtError, YT_ERROR_ADVICE } from './lib/ytHealth
 import { filterAnalytics } from './lib/adminAnalytics.js';
 import { lmscriptSlugGuesses, lmscriptEpisodeId, pickLmscriptStream } from './lib/lmscript.js';
 import { natsukiSubsUrl, natsukiSubtitles, cdnContentUrl, cdnStreamUrl, needsVidoraHeaders } from './lib/mbox.js';
+import { osSearchTracks, osSubtitleText } from './lib/opensubtitles.js';
 import { azHeaders } from './lib/vidora.js';
 import { introsUrl, parseIntros } from './lib/intros.js';
 import { cleanEpisode, cleanSeason } from './lib/text.js';
@@ -2778,6 +2779,21 @@ app.get('/proxy/subtitle', async (req, res) => {
     }
 });
 
+// One OpenSubtitles file (srt) → WebVTT, cached in lib/opensubtitles.js.
+// /server/cdn lists these as track URLs; /proxy/subtitle wraps them like any
+// other upstream file.
+app.get('/os-subs/:fileId', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    try {
+        if (!/^\d{1,12}$/.test(req.params.fileId)) return res.status(400).send('WEBVTT\n\nNOTE invalid file id');
+        res.send(normalizeToVtt(await osSubtitleText(req.params.fileId)));
+    } catch (e) {
+        console.error(`[os-subs] ${req.params.fileId}: ${e.message}`);
+        if (!res.headersSent) res.status(502).send(`WEBVTT\n\nNOTE OpenSubtitles fetch failed: ${e.message}`);
+    }
+});
+
 // Returns a minimal HLS media playlist for a single subtitle file.
 // iOS AVPlayer references this from #EXT-X-MEDIA in the master manifest.
 app.get('/proxy/subtitle-playlist', (req, res) => {
@@ -2954,7 +2970,7 @@ app.post('/server/cdn', async (request, response) => {
         const s = isTv ? (season || 1) : null;
         const e = isTv ? (episode || 1) : null;
         const contentUrl = cdnContentUrl(tmdbId, s, e);
-        const [record, subsPayload, introsPayload] = await Promise.all([
+        const [record, subsPayload, introsPayload, osSubs] = await Promise.all([
             azHeaders(new URL(contentUrl).pathname)
                 .then(az => axios.get(contentUrl, { headers: { ...vidoraHeaders, ...az }, timeout: 15000 }))
                 .then(r => r.data),
@@ -2964,11 +2980,24 @@ app.post('/server/cdn', async (request, response) => {
             axios.get(introsUrl(tmdbId, s, e), { timeout: 10000 })
                 .then(r => r.data)
                 .catch(() => null),
+            // natsuki's catalog can map an id to the wrong program (it served a
+            // Harry Potter baking special for the 2026 series); OpenSubtitles
+            // searches by tmdb id and is only as stale as its community.
+            osSearchTracks({ tmdbId, mediaType: isTv ? 'tv' : 'movie', season: s, episode: e, base: 'https://ghb.mnkjoshi.ca' })
+                .then(tracks => { dbg.push(`OpenSubtitles: ${tracks.length} tracks`); return tracks; })
+                .catch(err => { dbg.push(`OpenSubtitles unavailable: ${err.message}`); return []; }),
         ]);
         dbg.push(`Server 2 record: found=${record?.found}, type=${record?.type}, code=${record?.code ?? '-'}`);
         const streamUrl = cdnStreamUrl(record);
         if (!streamUrl) throw new Error(record?.found === false ? 'Not on Server 2' : 'No stream from Server 2');
-        const subtitles = curateSubtitles(natsukiSubtitles(subsPayload), subLang || 'en');
+        // natsuki's tracks are timed to the vidora stream, so they stay the
+        // auto-pick; OpenSubtitles' are labeled so the wrong-show case is one
+        // menu tap away.
+        const subtitles = [
+            ...curateSubtitles(natsukiSubtitles(subsPayload), subLang || 'en'),
+            ...curateSubtitles(osSubs, subLang || 'en')
+                .map(s => ({ ...s, language: `${s.language} (OpenSubtitles)` })),
+        ];
         const subsKey = subtitles.length ? rememberSubtitles(subtitles) : null;
         response.json({ success: true, url: streamUrl, subtitles, subsKey, intros: parseIntros(introsPayload), dbg });
     } catch (error) {
